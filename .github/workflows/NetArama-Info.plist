@@ -10,6 +10,8 @@
 <key>CFBundleShortVersionString</key><string>3.0</string>
 <key>CFBundleVersion</key><string>3</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>LSRequiresIPhoneOS</key><true/>
+<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict></dict>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
