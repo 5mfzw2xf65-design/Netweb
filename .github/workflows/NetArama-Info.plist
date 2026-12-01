@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundleExecutable</key><string>NetArama</string>
+<key>CFBundleIdentifier</key><string>com.netarama.app</string>
+<key>CFBundleName</key><string>Net Arama</string>
+<key>CFBundleDisplayName</key><string>Net Arama</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>3.0</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>MinimumOSVersion</key><string>15.0</string>
+<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict></dict>
+<key>UIDeviceFamily</key><array><integer>1</integer></array>
+<key>UILaunchScreen</key><dict/>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+<key>NSCameraUsageDescription</key><string>Görselle arama için fotoğraf çekmek üzere kullanılır.</string>
+<key>NSPhotoLibraryAddUsageDescription</key><string>Arama sonuçlarındaki görselleri Fotoğraflar’a kaydetmek için kullanılır.</string>
+</dict>
+</plist>
