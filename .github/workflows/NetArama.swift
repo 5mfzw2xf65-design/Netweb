@@ -921,6 +921,167 @@ struct AIConfig {
     }
 }
 
+// MARK: - Robust remote images
+
+final class ImageCache {
+    static let shared = ImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+    private init() {
+        cache.countLimit = 400
+        cache.totalCostLimit = 150 * 1024 * 1024
+    }
+    func get(_ k: String) -> UIImage? { cache.object(forKey: k as NSString) }
+    func set(_ k: String, _ img: UIImage) {
+        let cost: Int = Int(img.size.width * img.size.height * 4)
+        cache.setObject(img, forKey: k as NSString, cost: cost)
+    }
+}
+
+enum ImgErr: Error { case bad }
+
+func downsampleImage(_ data: Data, _ maxPixel: CGFloat) -> UIImage? {
+    let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+    guard let src = CGImageSourceCreateWithData(data as CFData, srcOpts as CFDictionary) else { return nil }
+    let opts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceShouldCacheImmediately: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixel
+    ]
+    guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+    return UIImage(cgImage: cg)
+}
+
+func fetchImage(_ urlString: String, referer: String?, maxPixel: CGFloat) async throws -> UIImage {
+    if let c = ImageCache.shared.get(urlString) { return c }
+    guard let url = URL(string: urlString) else { throw ImgErr.bad }
+    var req = URLRequest(url: url)
+    req.timeoutInterval = 25
+    req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+    req.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+    if let r = referer, let ru = URL(string: r), let scheme = ru.scheme, let host = ru.host {
+        req.setValue(scheme + "://" + host + "/", forHTTPHeaderField: "Referer")
+    }
+    let (d, resp) = try await URLSession.shared.data(for: req)
+    if let h = resp as? HTTPURLResponse, !(200...299).contains(h.statusCode) { throw ImgErr.bad }
+    guard let img = downsampleImage(d, maxPixel) ?? UIImage(data: d) else { throw ImgErr.bad }
+    ImageCache.shared.set(urlString, img)
+    return img
+}
+
+struct RemoteImage: View {
+    let urls: [String]
+    var referer: String? = nil
+    var maxPixel: CGFloat = 800
+    var fill: Bool = false
+    var showRetry: Bool = false
+    var onDark: Bool = false
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var usedFallback = false
+    @State private var attempt = 0
+
+    private var chain: [(String, Bool)] {
+        var out: [(String, Bool)] = []
+        var seen = Set<String>()
+        for (idx, u) in urls.enumerated() where !u.isEmpty {
+            var variants: [String] = [u]
+            if u.hasPrefix("http://") { variants.append("https://" + String(u.dropFirst(7))) }
+            for v in variants where !seen.contains(v) {
+                seen.insert(v)
+                out.append((v, idx == 0))
+            }
+        }
+        return out
+    }
+
+    private var taskKey: String { urls.joined(separator: "|") + "#" + String(attempt) }
+
+    private func load() async {
+        let c = chain
+        if c.isEmpty {
+            failed = true
+            return
+        }
+        var shownFallback = false
+        for (u, primary) in c {
+            if let cached = ImageCache.shared.get(u) {
+                image = cached
+                failed = false
+                usedFallback = !primary
+                if primary { return }
+                shownFallback = true
+                break
+            }
+        }
+        if !shownFallback {
+            image = nil
+            failed = false
+            usedFallback = false
+        }
+        for (u, primary) in c {
+            if shownFallback && !primary { break }
+            if Task.isCancelled { return }
+            do {
+                let img = try await fetchImage(u, referer: referer, maxPixel: maxPixel)
+                if Task.isCancelled { return }
+                image = img
+                failed = false
+                usedFallback = !primary
+                return
+            } catch {
+                if Task.isCancelled { return }
+                if let e = error as? URLError, e.code == .cancelled { return }
+            }
+        }
+        if image == nil && !Task.isCancelled { failed = true }
+    }
+
+    var body: some View {
+        ZStack {
+            if let img = image {
+                if fill {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    Image(uiImage: img).resizable().scaledToFit()
+                }
+            } else if failed {
+                VStack(spacing: 8) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 24))
+                        .foregroundColor(onDark ? Color.white.opacity(0.7) : Theme.sub)
+                    if showRetry {
+                        Text("Görsel yüklenemedi")
+                            .font(.caption)
+                            .foregroundColor(onDark ? Color.white : Theme.sub)
+                        Button("Tekrar dene") {
+                            failed = false
+                            attempt += 1
+                        }
+                        .buttonStyle(TonalButtonStyle())
+                    }
+                }
+            } else if showRetry {
+                ProgressView().tint(onDark ? Color.white : Theme.accent)
+            } else {
+                Theme.field
+            }
+        }
+        .overlay(alignment: .top) {
+            if usedFallback && image != nil && showRetry {
+                Text("Tam boyutlu görsel açılamadı, önizleme gösteriliyor")
+                    .font(.caption2)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.6), in: Capsule())
+                    .padding(.top, 8)
+            }
+        }
+        .task(id: taskKey) { await load() }
+    }
+}
+
 // MARK: - Store
 
 @MainActor
@@ -944,6 +1105,18 @@ final class Store: ObservableObject {
     private var loadedKinds: Set<SearchKind> = []
     private var sig = ""
     private var suggestTask: Task<Void, Never>?
+    private var gen = 0
+
+    func reset() {
+        gen += 1
+        clear()
+        q = ""
+        suggestions = []
+        sig = ""
+        loading = false
+        loadingMore = false
+        suggestTask?.cancel()
+    }
 
     func clear() {
         web = []
@@ -1001,12 +1174,16 @@ final class Store: ObservableObject {
         let pg: Int = loadMore ? (pages[kind] ?? 1) + 1 : 1
         if loadMore { loadingMore = true } else { loading = true }
         error = nil
+        let myGen = gen
         defer {
-            loading = false
-            loadingMore = false
+            if myGen == gen {
+                loading = false
+                loadingMore = false
+            }
         }
         do {
             let r = try await call(kind, query, cfg, pg)
+            if myGen != gen { return false }
             apply(r, kind, pg)
             pages[kind] = pg
             loadedKinds.insert(kind)
@@ -1150,14 +1327,8 @@ struct NewsRow: View {
         Button(action: onOpen) {
             HStack(alignment: .top, spacing: 12) {
                 if let u = item.imageUrl, !u.isEmpty {
-                    AsyncImage(url: URL(string: u)) { ph in
-                        if let i = ph.image {
-                            i.resizable().scaledToFill()
-                        } else {
-                            Theme.field
-                        }
-                    }
-                    .frame(width: 84, height: 84)
+                    RemoteImage(urls: [u], referer: item.link, maxPixel: 300, fill: true)
+                        .frame(width: 84, height: 84)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -1198,14 +1369,8 @@ struct VideoRow: View {
         Button(action: onOpen) {
             HStack(alignment: .top, spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
-                    AsyncImage(url: URL(string: item.imageUrl ?? "")) { ph in
-                        if let i = ph.image {
-                            i.resizable().scaledToFill()
-                        } else {
-                            Theme.field
-                        }
-                    }
-                    .frame(width: 128, height: 76)
+                    RemoteImage(urls: [item.imageUrl ?? ""], referer: item.link, maxPixel: 400, fill: true)
+                        .frame(width: 128, height: 76)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     if let d = item.duration?.value, !d.isEmpty {
                         Text(d)
@@ -1252,15 +1417,7 @@ struct ShopCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear
                     .frame(height: 120)
-                    .overlay(
-                        AsyncImage(url: URL(string: item.imageUrl ?? "")) { ph in
-                            if let i = ph.image {
-                                i.resizable().scaledToFit()
-                            } else {
-                                Image(systemName: "bag").foregroundColor(Theme.sub)
-                            }
-                        }
-                    )
+                    .overlay(RemoteImage(urls: [item.imageUrl ?? ""], referer: item.link, maxPixel: 400, fill: false))
                 Text(item.title ?? "")
                     .font(.system(.footnote, design: .rounded).weight(.semibold))
                     .foregroundColor(Theme.text)
@@ -1366,14 +1523,8 @@ struct KGCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 if let u = kg.imageUrl, !u.isEmpty {
-                    AsyncImage(url: URL(string: u)) { ph in
-                        if let i = ph.image {
-                            i.resizable().scaledToFill()
-                        } else {
-                            Theme.field
-                        }
-                    }
-                    .frame(width: 72, height: 72)
+                    RemoteImage(urls: [u], referer: kg.website, maxPixel: 300, fill: true)
+                        .frame(width: 72, height: 72)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -1409,15 +1560,7 @@ struct PicCell: View {
         Button(action: onTap) {
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
-                .overlay(
-                    AsyncImage(url: URL(string: pic.thumbnailUrl ?? pic.imageUrl ?? "")) { ph in
-                        if let i = ph.image {
-                            i.resizable().scaledToFill()
-                        } else {
-                            Theme.field
-                        }
-                    }
-                )
+                .overlay(RemoteImage(urls: [pic.thumbnailUrl ?? "", pic.imageUrl ?? ""], referer: pic.link, maxPixel: 400, fill: true))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1509,13 +1652,11 @@ struct ImageViewer: View {
                 Color.black.ignoresSafeArea()
                 TabView(selection: $index) {
                     ForEach(pics.indices, id: \.self) { i in
-                        AsyncImage(url: URL(string: pics[i].imageUrl ?? pics[i].thumbnailUrl ?? "")) { ph in
-                            if let img = ph.image {
-                                img.resizable().scaledToFit()
-                            } else if ph.error != nil {
-                                Text("Görsel yüklenemedi").foregroundColor(.white)
+                        Group {
+                            if abs(i - index) <= 1 {
+                                RemoteImage(urls: [pics[i].imageUrl ?? "", pics[i].thumbnailUrl ?? ""], referer: pics[i].link, maxPixel: 2000, fill: false, showRetry: true, onDark: true)
                             } else {
-                                ProgressView().tint(.white)
+                                Color.clear
                             }
                         }
                         .tag(i)
@@ -1577,6 +1718,15 @@ struct ImageSearchSheet: View {
         aiQueries = []
         aiErr = nil
         analyzeImage(img) { r in info = r }
+    }
+
+    private func clearAll() {
+        image = nil
+        info = VisionInfo(labels: [], texts: [], codes: [])
+        aiText = ""
+        aiQueries = []
+        aiErr = nil
+        aiBusy = false
     }
 
     private func reverse() {
@@ -1740,7 +1890,16 @@ struct ImageSearchSheet: View {
             }
             .navigationTitle("Görselle ara")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Bitti") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { clearAll() } label: { Image(systemName: "arrow.counterclockwise") }
+                        .disabled(image == nil)
+                        .accessibilityLabel("Sıfırla")
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Bitti") { dismiss() }
+                }
+            }
         }
         .sheet(item: $isheet) { s in
             switch s {
@@ -1945,9 +2104,11 @@ struct SettingsView: View {
     @Binding var oaModel: String
     let reqCount: Int
     let onClear: () -> Void
+    let onResetAll: () -> Void
     let onTest: () async -> String
     @State private var testing = false
     @State private var result = ""
+    @State private var confirmReset = false
     @Environment(\.dismiss) private var dismiss
 
     private func section<C: View>(@ViewBuilder _ content: () -> C) -> some View {
@@ -2035,6 +2196,8 @@ struct SettingsView: View {
                                 Text("Bu cihazdan Serper’a gönderilen istek: \(reqCount)").font(.footnote).foregroundColor(Theme.sub)
                                 Button("Geçmişi ve kayıtlıları sil") { onClear() }
                                     .buttonStyle(TonalButtonStyle(fill: true, tint: Color.red))
+                                Button("Tüm ayarları sıfırla") { confirmReset = true }
+                                    .buttonStyle(TonalButtonStyle(fill: true, tint: Color.red))
                             }
                         }
                     }
@@ -2044,6 +2207,12 @@ struct SettingsView: View {
             .navigationTitle("Ayarlar")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Bitti") { dismiss() } }
+            .confirmationDialog("Tüm ayarlar sıfırlansın mı?", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Sıfırla", role: .destructive) { onResetAll() }
+                Button("Vazgeç", role: .cancel) {}
+            } message: {
+                Text("API anahtarları, ayarlar, geçmiş ve kayıtlılar silinir.")
+            }
         }
     }
 }
@@ -2094,6 +2263,7 @@ struct ContentView: View {
     @State private var aiText = ""
     @State private var aiBusy = false
     @State private var aiErr: String?
+    @State private var aiToken = 0
     @FocusState private var focused: Bool
 
     // MARK: state helpers
@@ -2135,6 +2305,36 @@ struct ContentView: View {
 
     private func tap() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func resetSearch() {
+        tap()
+        aiToken += 1
+        store.reset()
+        q = ""
+        kind = .web
+        tbs = ""
+        aiText = ""
+        aiErr = nil
+        aiBusy = false
+        focused = false
+    }
+
+    private func resetAll() {
+        resetSearch()
+        key = ""
+        region = "tr"
+        engine = .google
+        appearance = "dark"
+        provider = "gemini"
+        gKey = ""
+        gModel = "gemini-flash-latest"
+        oaBase = ""
+        oaKey = ""
+        oaModel = "auto"
+        history = []
+        links = []
+        reqCount = 0
     }
 
     private func addHistory(_ t: String) {
@@ -2216,6 +2416,8 @@ struct ContentView: View {
         aiBusy = true
         aiErr = nil
         aiText = ""
+        aiToken += 1
+        let tok: Int = aiToken
         var ctx: String = ""
         if let a = store.answer {
             let line: String = joinNonEmpty([a.answer ?? "", a.snippet ?? ""], " ")
@@ -2237,10 +2439,13 @@ struct ContentView: View {
             do {
                 let sys = "You are a careful research assistant. Answer the user's question using ONLY the numbered search results provided. Be concise (at most about 150 words), write in Turkish, and cite sources inline like [1] or [2]. If the results are insufficient or conflicting, say so plainly. Never invent facts."
                 let r = try await cfgAI.ask(system: sys, user: "Question: \(query)\n\nSearch results:\n\(ctx)", imageB64: nil)
+                if tok != aiToken { return }
                 aiText = r.text
             } catch AIError.bad(let m) {
+                if tok != aiToken { return }
                 aiErr = m
             } catch {
+                if tok != aiToken { return }
                 aiErr = "Bağlantı hatası."
             }
             aiBusy = false
@@ -2276,7 +2481,10 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) { titleView }
-                ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItemGroup(placement: .navigationBarLeading) {
+                    Button { resetSearch() } label: { Image(systemName: "arrow.counterclockwise") }
+                        .disabled(q.isEmpty && store.q.isEmpty)
+                        .accessibilityLabel("Sıfırla")
                     Button { sheet = .library } label: { Image(systemName: "clock.arrow.circlepath") }
                         .accessibilityLabel("Geçmiş ve kayıtlılar")
                 }
@@ -2309,7 +2517,7 @@ struct ContentView: View {
             SettingsView(key: $key, region: $region, engine: $engine, appearance: $appearance, provider: $provider, gKey: $gKey, gModel: $gModel, oaBase: $oaBase, oaKey: $oaKey, oaModel: $oaModel, reqCount: reqCount, onClear: {
                 history = []
                 links = []
-            }, onTest: { await testAI() })
+            }, onResetAll: { resetAll() }, onTest: { await testAI() })
         case .library:
             LibrarySheet(history: Binding(get: { history }, set: { history = $0 }), links: Binding(get: { links }, set: { links = $0 }), onSearch: { t in search(t) }, onOpen: { u in open(u) })
         case .advanced:
