@@ -5,6 +5,9 @@ import SafariServices
 import PhotosUI
 import Vision
 import ImageIO
+import AVFoundation
+import AVKit
+import UniformTypeIdentifiers
 
 // MARK: - Design system
 
@@ -324,10 +327,13 @@ func geminiOnce(_ name: String, _ body: Data, _ key: String) async throws -> Str
     return text
 }
 
-func askGemini(system: String, user: String, imageB64: String? = nil, key: String, model: String) async throws -> AIOut {
+func askGemini(system: String, user: String, imageB64: String? = nil, extraImages: [String] = [], key: String, model: String) async throws -> AIOut {
     var userParts: [[String: Any]] = [["text": user]]
     if let b = imageB64 {
         userParts.append(["inline_data": ["mime_type": "image/jpeg", "data": b]])
+    }
+    for e in extraImages {
+        userParts.append(["inline_data": ["mime_type": "image/jpeg", "data": e]])
     }
     let payload: [String: Any] = [
         "systemInstruction": ["parts": [["text": system]]],
@@ -377,7 +383,7 @@ struct OAResp: Decodable {
     let model: String?
 }
 
-func askOpenAI(base: String, key: String, model: String, system: String, user: String, imageB64: String?) async throws -> AIOut {
+func askOpenAI(base: String, key: String, model: String, system: String, user: String, imageB64: String?, extraImages: [String] = []) async throws -> AIOut {
     var b: String = base.trimmingCharacters(in: .whitespacesAndNewlines)
     if b.isEmpty { throw AIError.bad("Adres boş. Örnek: http://192.168.1.20:3001/v1") }
     if !b.lowercased().hasPrefix("http") { b = "http://" + b }
@@ -388,11 +394,14 @@ func askOpenAI(base: String, key: String, model: String, system: String, user: S
     }
     let m: String = model.trimmingCharacters(in: .whitespacesAndNewlines)
     var userContent: Any = user
-    if let img = imageB64 {
-        let parts: [[String: Any]] = [
-            ["type": "text", "text": user],
-            ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + img]]
-        ]
+    if imageB64 != nil || !extraImages.isEmpty {
+        var parts: [[String: Any]] = [["type": "text", "text": user]]
+        if let img = imageB64 {
+            parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + img]])
+        }
+        for e in extraImages {
+            parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + e]])
+        }
         userContent = parts
     }
     let messages: [[String: Any]] = [
@@ -438,11 +447,11 @@ func askOpenAI(base: String, key: String, model: String, system: String, user: S
     throw AIError.bad(last)
 }
 
-func askAI(provider: String, system: String, user: String, imageB64: String?, gKey: String, gModel: String, oaBase: String, oaKey: String, oaModel: String) async throws -> AIOut {
+func askAI(provider: String, system: String, user: String, imageB64: String?, gKey: String, gModel: String, oaBase: String, oaKey: String, oaModel: String, extraImages: [String] = []) async throws -> AIOut {
     if provider == "openai" {
-        return try await askOpenAI(base: oaBase, key: oaKey, model: oaModel, system: system, user: user, imageB64: imageB64)
+        return try await askOpenAI(base: oaBase, key: oaKey, model: oaModel, system: system, user: user, imageB64: imageB64, extraImages: extraImages)
     }
-    return try await askGemini(system: system, user: user, imageB64: imageB64, key: gKey, model: gModel)
+    return try await askGemini(system: system, user: user, imageB64: imageB64, extraImages: extraImages, key: gKey, model: gModel)
 }
 
 
@@ -605,7 +614,7 @@ struct Lossy<T: Decodable>: Decodable {
 }
 
 struct Hit: Decodable { var title: String?; var link: String?; var snippet: String?; var date: String? }
-struct Pic: Decodable { var title: String?; var imageUrl: String?; var thumbnailUrl: String?; var link: String?; var source: String? }
+struct Pic: Decodable { var title: String?; var imageUrl: String?; var thumbnailUrl: String?; var link: String?; var source: String?; var imageWidth: Flex?; var imageHeight: Flex? }
 struct NewsItem: Decodable { var title: String?; var link: String?; var snippet: String?; var date: String?; var source: String?; var imageUrl: String? }
 struct VideoItem: Decodable { var title: String?; var link: String?; var snippet: String?; var date: String?; var source: String?; var channel: String?; var imageUrl: String?; var duration: Flex? }
 struct ShopItem: Decodable { var title: String?; var link: String?; var source: String?; var price: Flex?; var imageUrl: String?; var rating: Flex?; var ratingCount: Flex? }
@@ -903,7 +912,7 @@ struct AIConfig {
     var ready: Bool {
         configured("gemini") || configured("openai")
     }
-    func ask(system: String, user: String, imageB64: String?) async throws -> AIOut {
+    func ask(system: String, user: String, imageB64: String?, extraImages: [String] = []) async throws -> AIOut {
         var order: [String] = []
         if configured(provider) { order.append(provider) }
         let other: String = provider == "openai" ? "gemini" : "openai"
@@ -912,7 +921,7 @@ struct AIConfig {
         var errs: [String] = []
         for p in order {
             do {
-                return try await askAI(provider: p, system: system, user: user, imageB64: imageB64, gKey: gKey, gModel: gModel, oaBase: oaBase, oaKey: oaKey, oaModel: oaModel)
+                return try await askAI(provider: p, system: system, user: user, imageB64: imageB64, gKey: gKey, gModel: gModel, oaBase: oaBase, oaKey: oaKey, oaModel: oaModel, extraImages: extraImages)
             } catch AIError.bad(let m) {
                 errs.append(m)
             }
@@ -976,6 +985,8 @@ struct RemoteImage: View {
     var fill: Bool = false
     var showRetry: Bool = false
     var onDark: Bool = false
+    var zoomable: Bool = false
+    var onTap: () -> Void = {}
     @State private var image: UIImage?
     @State private var failed = false
     @State private var usedFallback = false
@@ -1040,7 +1051,9 @@ struct RemoteImage: View {
     var body: some View {
         ZStack {
             if let img = image {
-                if fill {
+                if zoomable {
+                    ZoomScrollView(image: img, onTap: onTap)
+                } else if fill {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else {
                     Image(uiImage: img).resizable().scaledToFit()
@@ -1075,10 +1088,442 @@ struct RemoteImage: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(Color.black.opacity(0.6), in: Capsule())
-                    .padding(.top, 8)
+                    .padding(.top, zoomable ? 76 : 8)
             }
         }
         .task(id: taskKey) { await load() }
+    }
+}
+
+
+// MARK: - Image helpers
+
+extension UIImage {
+    func upright() -> UIImage {
+        if imageOrientation == .up { return self }
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = scale
+        return UIGraphicsImageRenderer(size: size, format: f).image { _ in
+            self.draw(in: CGRect(origin: .zero, size: self.size))
+        }
+    }
+
+    func rotated90() -> UIImage {
+        let up = upright()
+        let newSize = CGSize(width: up.size.height, height: up.size.width)
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = up.scale
+        return UIGraphicsImageRenderer(size: newSize, format: f).image { ctx in
+            ctx.cgContext.translateBy(x: newSize.width / 2, y: newSize.height / 2)
+            ctx.cgContext.rotate(by: .pi / 2)
+            up.draw(in: CGRect(x: -up.size.width / 2, y: -up.size.height / 2, width: up.size.width, height: up.size.height))
+        }
+    }
+}
+
+let labelTR: [String: String] = [
+    "animal": "hayvan", "baby": "bebek", "bag": "çanta", "balloon": "balon",
+    "basket": "sepet", "beach": "plaj", "bed": "yatak", "bicycle": "bisiklet",
+    "bird": "kuş", "boat": "tekne", "book": "kitap", "bottle": "şişe",
+    "bridge": "köprü", "building": "bina", "bus": "otobüs", "cake": "pasta",
+    "camera": "kamera", "car": "araba", "cat": "kedi", "chair": "sandalye",
+    "child": "çocuk", "city": "şehir", "clock": "saat", "cloud": "bulut",
+    "coffee": "kahve", "computer": "bilgisayar", "cow": "inek", "crowd": "kalabalık",
+    "desk": "masa", "dog": "köpek", "door": "kapı", "drink": "içecek",
+    "fish": "balık", "flower": "çiçek", "food": "yemek", "forest": "orman",
+    "fruit": "meyve", "furniture": "mobilya", "garden": "bahçe", "glasses": "gözlük",
+    "grass": "çimen", "guitar": "gitar", "hat": "şapka", "horse": "at",
+    "house": "ev", "ice": "buz", "jacket": "ceket", "kitchen": "mutfak",
+    "lake": "göl", "laptop": "dizüstü bilgisayar", "light": "ışık", "monitor": "monitör",
+    "motorcycle": "motosiklet", "mountain": "dağ", "mushroom": "mantar", "musical instrument": "müzik aleti",
+    "night": "gece", "ocean": "okyanus", "pizza": "pizza", "plant": "bitki",
+    "restaurant": "restoran", "river": "nehir", "road": "yol", "rock": "kaya",
+    "sand": "kum", "screenshot": "ekran görüntüsü", "shoe": "ayakkabı", "sky": "gökyüzü",
+    "snow": "kar", "sofa": "kanepe", "street": "sokak", "sunset": "gün batımı",
+    "table": "masa", "tree": "ağaç", "truck": "kamyon", "umbrella": "şemsiye",
+    "vegetable": "sebze", "water": "su", "wine": "şarap", "winter": "kış",
+    "text": "yazı", "document": "belge", "face": "yüz", "sport": "spor",
+    "soccer": "futbol", "basketball": "basketbol", "tennis": "tenis", "swimming": "yüzme",
+    "airplane": "uçak", "aircraft": "uçak", "train": "tren", "ship": "gemi",
+    "bear": "ayı", "lion": "aslan", "tiger": "kaplan", "elephant": "fil",
+    "monkey": "maymun", "rabbit": "tavşan", "sheep": "koyun", "duck": "ördek",
+    "butterfly": "kelebek", "insect": "böcek", "spider": "örümcek", "snake": "yılan",
+    "turtle": "kaplumbağa", "frog": "kurbağa", "rose": "gül", "sunflower": "ayçiçeği",
+    "tulip": "lale", "apple": "elma", "banana": "muz", "orange": "portakal",
+    "strawberry": "çilek", "grape": "üzüm", "lemon": "limon", "bread": "ekmek",
+    "cheese": "peynir", "egg": "yumurta", "meat": "et", "chicken": "tavuk",
+    "rice": "pirinç", "pasta": "makarna", "salad": "salata", "soup": "çorba",
+    "dessert": "tatlı", "chocolate": "çikolata", "ice cream": "dondurma", "tea": "çay",
+    "beer": "bira", "castle": "kale", "church": "kilise", "mosque": "cami",
+    "tower": "kule", "statue": "heykel", "monument": "anıt", "museum": "müze",
+    "airport": "havalimanı", "stadium": "stadyum", "park": "park", "playground": "oyun parkı",
+    "farm": "çiftlik", "desert": "çöl", "waterfall": "şelale", "island": "ada",
+    "volcano": "yanardağ", "sunrise": "gün doğumu", "rain": "yağmur", "fog": "sis",
+    "rainbow": "gökkuşağı", "moon": "ay", "star": "yıldız", "fire": "ateş",
+    "painting": "resim", "art": "sanat", "toy": "oyuncak", "jewelry": "mücevher",
+    "ring": "yüzük", "necklace": "kolye", "watch": "kol saati", "shirt": "gömlek",
+    "dress": "elbise", "pants": "pantolon", "sweater": "kazak", "boot": "bot",
+    "helmet": "kask", "piano": "piyano", "drum": "davul", "violin": "keman",
+    "microphone": "mikrofon", "headphones": "kulaklık", "television": "televizyon", "phone": "telefon",
+    "mobile phone": "cep telefonu", "tablet": "tablet", "keyboard": "klavye", "mouse": "fare",
+    "printer": "yazıcı", "tool": "alet", "hammer": "çekiç", "key": "anahtar",
+    "map": "harita", "flag": "bayrak", "sign": "tabela", "logo": "logo",
+    "candle": "mum", "lamp": "lamba", "mirror": "ayna", "curtain": "perde",
+    "carpet": "halı", "bathroom": "banyo", "bedroom": "yatak odası", "living room": "oturma odası",
+    "office": "ofis", "classroom": "sınıf", "library": "kütüphane", "hospital": "hastane",
+    "school": "okul", "market": "market", "shop": "dükkan", "bakery": "fırın",
+    "tent": "çadır", "fireworks": "havai fişek", "wedding": "düğün", "party": "parti",
+    "concert": "konser", "festival": "festival"
+]
+
+func trLabel(_ en: String) -> String {
+    labelTR[en.lowercased()] ?? en
+}
+
+// MARK: - Zoomable image
+
+final class ZoomView: UIScrollView, UIScrollViewDelegate {
+    let imageView = UIImageView()
+    var onTap: () -> Void = {}
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        minimumZoomScale = 1
+        maximumZoomScale = 5
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        bouncesZoom = true
+        contentInsetAdjustmentBehavior = .never
+        backgroundColor = .clear
+        imageView.contentMode = .scaleAspectFit
+        addSubview(imageView)
+        let dbl = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
+        dbl.numberOfTapsRequired = 2
+        addGestureRecognizer(dbl)
+        let one = UITapGestureRecognizer(target: self, action: #selector(singleTap))
+        one.require(toFail: dbl)
+        addGestureRecognizer(one)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if zoomScale <= 1.001 {
+            imageView.frame = bounds
+            contentSize = bounds.size
+        }
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        var f = imageView.frame
+        f.origin.x = f.width < bounds.width ? (bounds.width - f.width) / 2 : 0
+        f.origin.y = f.height < bounds.height ? (bounds.height - f.height) / 2 : 0
+        imageView.frame = f
+    }
+
+    @objc private func singleTap() { onTap() }
+
+    @objc private func doubleTap(_ g: UITapGestureRecognizer) {
+        if zoomScale > 1.01 {
+            setZoomScale(1, animated: true)
+        } else {
+            let pt = g.location(in: imageView)
+            let w = bounds.width / 2.5
+            let h = bounds.height / 2.5
+            zoom(to: CGRect(x: pt.x - w / 2, y: pt.y - h / 2, width: w, height: h), animated: true)
+        }
+    }
+}
+
+struct ZoomScrollView: UIViewRepresentable {
+    let image: UIImage
+    var onTap: () -> Void
+
+    func makeUIView(context: Context) -> ZoomView {
+        let v = ZoomView(frame: .zero)
+        v.imageView.image = image
+        v.onTap = onTap
+        return v
+    }
+
+    func updateUIView(_ v: ZoomView, context: Context) {
+        v.onTap = onTap
+        if v.imageView.image !== image {
+            v.imageView.image = image
+            v.zoomScale = 1
+        }
+    }
+}
+
+// MARK: - Video moment engine
+
+struct VideoPicker: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var c = PHPickerConfiguration()
+        c.filter = .videos
+        c.selectionLimit = 1
+        c.preferredAssetRepresentationMode = .current
+        let p = PHPickerViewController(configuration: c)
+        p.delegate = context.coordinator
+        return p
+    }
+    func updateUIViewController(_ u: PHPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coord { Coord(onPick) }
+    final class Coord: NSObject, PHPickerViewControllerDelegate {
+        let onPick: (URL) -> Void
+        init(_ f: @escaping (URL) -> Void) { onPick = f }
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            picker.dismiss(animated: true)
+            guard let p = results.first?.itemProvider else { return }
+            p.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                guard let url = url else { return }
+                let ext: String = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+                let dest = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
+                do {
+                    try FileManager.default.copyItem(at: url, to: dest)
+                    DispatchQueue.main.async { self.onPick(dest) }
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+}
+
+struct Moment: Identifiable {
+    let id = UUID()
+    let time: Double
+    let image: UIImage
+    let note: String
+}
+
+func timeString(_ t: Double) -> String {
+    let s: Int = max(0, Int(t.rounded()))
+    let h: Int = s / 3600
+    let m: Int = (s % 3600) / 60
+    let sec: Int = s % 60
+    if h > 0 { return String(format: "%d:%02d:%02d", h, m, sec) }
+    return String(format: "%d:%02d", m, sec)
+}
+
+func sampleTimes(start: Double, end: Double, maxFrames: Int) -> [Double] {
+    let span: Double = max(0.5, end - start)
+    let n: Int = max(1, min(maxFrames, Int(span.rounded(.down))))
+    let step: Double = span / Double(n)
+    return (0..<n).map { start + step * (Double($0) + 0.5) }
+}
+
+func makeGenerator(_ url: URL, maxSide: CGFloat) -> AVAssetImageGenerator {
+    let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    g.appliesPreferredTrackTransform = true
+    g.maximumSize = CGSize(width: maxSide, height: maxSide)
+    g.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+    g.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+    return g
+}
+
+func grabFrame(_ g: AVAssetImageGenerator, _ t: Double) -> UIImage? {
+    let time = CMTime(seconds: t, preferredTimescale: 600)
+    guard let cg = try? g.copyCGImage(at: time, actualTime: nil) else { return nil }
+    return UIImage(cgImage: cg)
+}
+
+func recognizeText(_ img: UIImage) -> String {
+    guard let cg = img.cgImage else { return "" }
+    let h = VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:])
+    let r = VNRecognizeTextRequest()
+    r.recognitionLevel = .accurate
+    r.usesLanguageCorrection = false
+    try? h.perform([r])
+    return (r.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+}
+
+func featurePrint(_ img: UIImage) -> VNFeaturePrintObservation? {
+    guard let cg = img.cgImage else { return nil }
+    let h = VNImageRequestHandler(cgImage: cg, orientation: cgOrientation(img.imageOrientation), options: [:])
+    let r = VNGenerateImageFeaturePrintRequest()
+    try? h.perform([r])
+    return r.results?.first
+}
+
+func featureDistance(_ a: VNFeaturePrintObservation, _ b: VNFeaturePrintObservation) -> Float? {
+    var d: Float = 0
+    do {
+        try a.computeDistance(&d, to: b)
+        return d
+    } catch {
+        return nil
+    }
+}
+
+func normForSearch(_ s: String) -> String {
+    s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "tr_TR"))
+}
+
+func jpegSmallBase64(_ img: UIImage, maxSide: CGFloat, quality: CGFloat) -> String {
+    let sc: CGFloat = min(1, maxSide / max(img.size.width, img.size.height))
+    let size = CGSize(width: img.size.width * sc, height: img.size.height * sc)
+    let f = UIGraphicsImageRendererFormat()
+    f.scale = 1
+    let out = UIGraphicsImageRenderer(size: size, format: f).image { _ in
+        img.draw(in: CGRect(origin: .zero, size: size))
+    }
+    return (out.jpegData(compressionQuality: quality) ?? Data()).base64EncodedString()
+}
+
+@MainActor
+final class VideoScanner: ObservableObject {
+    @Published var busy = false
+    @Published var progress: Double = 0
+    @Published var status = ""
+    @Published var moments: [Moment] = []
+    @Published var error: String?
+    private var task: Task<Void, Never>?
+
+    func cancel() {
+        task?.cancel()
+        busy = false
+        status = "Durduruldu"
+    }
+
+    func run(mode: Int, url: URL, start: Double, end: Double, query: String, reference: UIImage?, ai: AIConfig) {
+        task?.cancel()
+        busy = true
+        progress = 0
+        moments = []
+        error = nil
+        status = "Kareler çıkarılıyor…"
+        task = Task {
+            do {
+                switch mode {
+                case 0:
+                    try await scanText(url, start, end, query)
+                case 1:
+                    guard let ref = reference else { throw AIError.bad("Önce aranacak bir görsel seç.") }
+                    try await scanSimilar(url, start, end, ref)
+                default:
+                    try await scanAI(url, start, end, query, ai)
+                }
+                if !Task.isCancelled {
+                    status = moments.isEmpty ? "Eşleşme bulunamadı." : "\(moments.count) an bulundu."
+                }
+            } catch AIError.bad(let m) {
+                error = m
+                status = ""
+            } catch {
+                self.error = "Tarama sırasında bir sorun oluştu."
+                status = ""
+            }
+            busy = false
+            progress = 1
+        }
+    }
+
+    private func scanText(_ url: URL, _ start: Double, _ end: Double, _ query: String) async throws {
+        let q: String = normForSearch(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        if q.isEmpty { throw AIError.bad("Aranacak yazıyı gir.") }
+        let times: [Double] = sampleTimes(start: start, end: end, maxFrames: 120)
+        let gen = makeGenerator(url, maxSide: 960)
+        var found: [Moment] = []
+        for (i, t) in times.enumerated() {
+            if Task.isCancelled { return }
+            status = "Taranıyor: " + timeString(t)
+            let item: (UIImage, String)? = await Task.detached(priority: .userInitiated) { () -> (UIImage, String)? in
+                guard let img = grabFrame(gen, t) else { return nil }
+                return (img, recognizeText(img))
+            }.value
+            progress = Double(i + 1) / Double(times.count)
+            if let (img, text) = item, normForSearch(text).contains(q) {
+                found.append(Moment(time: t, image: img, note: "Yazı bu karede görünüyor"))
+                moments = found
+                if found.count >= 40 { break }
+            }
+        }
+    }
+
+    private func scanSimilar(_ url: URL, _ start: Double, _ end: Double, _ ref: UIImage) async throws {
+        let refPrint: VNFeaturePrintObservation? = await Task.detached(priority: .userInitiated) { () -> VNFeaturePrintObservation? in
+            return featurePrint(ref)
+        }.value
+        guard let rp = refPrint else { throw AIError.bad("Görsel okunamadı.") }
+        let times: [Double] = sampleTimes(start: start, end: end, maxFrames: 150)
+        let step: Double = max(0.5, end - start) / Double(times.count)
+        let gen = makeGenerator(url, maxSide: 512)
+        var scored: [(Float, Double, UIImage)] = []
+        for (i, t) in times.enumerated() {
+            if Task.isCancelled { return }
+            status = "Karşılaştırılıyor: " + timeString(t)
+            let r: (Float, UIImage)? = await Task.detached(priority: .userInitiated) { () -> (Float, UIImage)? in
+                guard let img = grabFrame(gen, t), let fp = featurePrint(img), let d = featureDistance(rp, fp) else { return nil }
+                return (d, img)
+            }.value
+            progress = Double(i + 1) / Double(times.count)
+            if let r = r { scored.append((r.0, t, r.1)) }
+        }
+        scored.sort { $0.0 < $1.0 }
+        var picked: [(Float, Double, UIImage)] = []
+        for s in scored {
+            if picked.count >= 6 { break }
+            if picked.contains(where: { abs($0.1 - s.1) < step * 1.5 }) { continue }
+            picked.append(s)
+        }
+        var out: [Moment] = []
+        for (rank, p) in picked.enumerated() {
+            out.append(Moment(time: p.1, image: p.2, note: "Benzerlik sırası: \(rank + 1)"))
+        }
+        moments = out
+    }
+
+    private func scanAI(_ url: URL, _ start: Double, _ end: Double, _ query: String, _ ai: AIConfig) async throws {
+        let q: String = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { throw AIError.bad("Aranan anı kısaca tarif et.") }
+        if !ai.ready { throw AIError.bad("Bu mod için ⚙️ Ayarlar’dan Gemini ya da OpenAI uyumlu bir sağlayıcı bağla.") }
+        let times: [Double] = sampleTimes(start: start, end: end, maxFrames: 28)
+        let gen = makeGenerator(url, maxSide: 640)
+        var frames: [(Double, UIImage, String)] = []
+        for (i, t) in times.enumerated() {
+            if Task.isCancelled { return }
+            status = "Kareler hazırlanıyor \(i + 1)/\(times.count)"
+            let f: (UIImage, String)? = await Task.detached(priority: .userInitiated) { () -> (UIImage, String)? in
+                guard let img = grabFrame(gen, t) else { return nil }
+                return (img, jpegSmallBase64(img, maxSide: 448, quality: 0.6))
+            }.value
+            progress = 0.6 * Double(i + 1) / Double(times.count)
+            if let f = f { frames.append((t, f.0, f.1)) }
+        }
+        if frames.isEmpty { throw AIError.bad("Videodan kare alınamadı.") }
+        status = "Yapay zekâ kareleri inceliyor…"
+        var list: String = ""
+        for (i, f) in frames.enumerated() {
+            list += "Frame \(i + 1) = \(timeString(f.0))\n"
+        }
+        let user: String = "These are \(frames.count) frames sampled in order from a video (the images follow in the same order).\n\(list)\nFind the frame(s) that best match this moment: \"\(q)\".\nReply with at most 4 lines, each exactly: <frame number> | <short reason in Turkish>. Best match first. If nothing matches, reply NONE."
+        let sys: String = "You are a precise video frame analyst. Only use what is visible in the frames. Never identify real people by name."
+        let b64s: [String] = frames.map { $0.2 }
+        let r = try await ai.ask(system: sys, user: user, imageB64: nil, extraImages: b64s)
+        progress = 1
+        var out: [Moment] = []
+        for line in r.text.components(separatedBy: "\n") {
+            let parts: [String] = line.split(separator: "|", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
+            guard let first = parts.first else { continue }
+            let digits: String = first.filter { $0.isNumber }
+            if let n = Int(digits), n >= 1, n <= frames.count {
+                let fr = frames[n - 1]
+                if out.contains(where: { $0.time == fr.0 }) { continue }
+                out.append(Moment(time: fr.0, image: fr.1, note: parts.count > 1 ? parts[1] : ""))
+            }
+        }
+        if out.isEmpty && !r.text.uppercased().contains("NONE") {
+            throw AIError.bad("Yapay zekâ beklenmeyen bir yanıt verdi: " + String(r.text.prefix(120)))
+        }
+        moments = out
     }
 }
 
@@ -1580,11 +2025,20 @@ enum VSheet: Identifiable {
     }
 }
 
+// MARK: - Image viewer
+
+struct ViewerItem: Identifiable {
+    let index: Int
+    var id: Int { index }
+}
+
 struct ImageViewer: View {
     let pics: [Pic]
     @State var index: Int
+    let onSaveLink: (Pic) -> Void
     @State private var vsheet: VSheet?
     @State private var note = ""
+    @State private var showUI = true
     @Environment(\.dismiss) private var dismiss
 
     private var current: Pic {
@@ -1593,85 +2047,158 @@ struct ImageViewer: View {
     private var currentImageURL: String {
         current.imageUrl ?? current.thumbnailUrl ?? ""
     }
+    private var infoLine: String {
+        let w: String = current.imageWidth?.value ?? ""
+        let h: String = current.imageHeight?.value ?? ""
+        let dims: String = (w.isEmpty || h.isEmpty) ? "" : w + " × " + h
+        return joinNonEmpty([hostOf(current.link), dims], " · ")
+    }
+
+    private func toast(_ t: String) {
+        note = t
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if note == t { note = "" }
+        }
+    }
 
     private func saveToPhotos() {
-        guard let u = URL(string: currentImageURL) else { return }
-        note = "İndiriliyor…"
+        if URL(string: currentImageURL) == nil { return }
+        toast("İndiriliyor…")
+        let ref: String? = current.link
+        let u: String = currentImageURL
         Task {
-            if let (d, _) = try? await URLSession.shared.data(from: u), let img = UIImage(data: d) {
+            if let img = try? await fetchImage(u, referer: ref, maxPixel: 4000) {
                 UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-                note = "Fotoğraflara kaydedildi"
+                toast("Fotoğraflara kaydedildi")
             } else {
-                note = "Görsel indirilemedi"
+                toast("Görsel indirilemedi")
             }
         }
     }
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(current.title ?? "").font(.system(.subheadline, design: .rounded).weight(.semibold)).foregroundColor(Theme.text).lineLimit(2)
-            Text(joinNonEmpty([current.source ?? "", hostOf(current.link)], " · ")).font(.caption).foregroundColor(Theme.sub)
-            HStack(spacing: 8) {
-                Button {
-                    if let u = URL(string: current.link ?? "") { vsheet = .safari(u) }
-                } label: {
-                    Label("Kaynağı aç", systemImage: "arrow.up.right")
-                }
-                .buttonStyle(PrimaryButtonStyle(fill: true))
-                Button { vsheet = .share(current.link ?? currentImageURL) } label: { Image(systemName: "square.and.arrow.up") }
-                    .buttonStyle(IconButtonStyle())
-                Button { saveToPhotos() } label: { Image(systemName: "arrow.down.to.line") }
-                    .buttonStyle(IconButtonStyle())
-            }
-            Menu {
-                ForEach(URLReverse.allCases) { r in
-                    Button(r.rawValue) {
-                        if let u = r.url(currentImageURL) { vsheet = .safari(u) }
-                    }
-                }
-            } label: {
-                Label("Bu görselle ara", systemImage: "magnifyingglass")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundColor(Theme.accent)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            if !note.isEmpty {
-                Text(note).font(.caption).foregroundColor(Theme.sub)
-            }
+    private func iconBtn(_ name: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 48, height: 42)
         }
-        .padding(14)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
-        .padding(12)
+        .accessibilityLabel(label)
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.white.opacity(0.18), in: Circle())
+            }
+            .accessibilityLabel("Kapat")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(current.title ?? "")
+                    .font(.system(.footnote, design: .rounded).weight(.semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(infoLine)
+                    .font(.caption2)
+                    .foregroundColor(Color.white.opacity(0.7))
+                    .lineLimit(1)
+            }
+            Spacer()
+            Text("\(index + 1)/\(pics.count)")
+                .font(.caption)
+                .foregroundColor(Color.white.opacity(0.8))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            LinearGradient(colors: [Color.black.opacity(0.7), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom)
+        )
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            if !note.isEmpty {
+                Text(note)
+                    .font(.caption)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.7), in: Capsule())
+            }
+            HStack(spacing: 2) {
+                iconBtn("arrow.up.right", "Kaynağı aç") {
+                    if let u = URL(string: current.link ?? "") { vsheet = .safari(u) }
+                }
+                iconBtn("square.and.arrow.up", "Paylaş") {
+                    vsheet = .share(current.link ?? currentImageURL)
+                }
+                iconBtn("arrow.down.to.line", "Fotoğraflara kaydet") { saveToPhotos() }
+                iconBtn("bookmark", "Kütüphaneye kaydet") {
+                    onSaveLink(current)
+                    toast("Kütüphaneye kaydedildi")
+                }
+                Menu {
+                    ForEach(URLReverse.allCases) { r in
+                        Button(r.rawValue + " ile ara") {
+                            if let u = r.url(currentImageURL) { vsheet = .safari(u) }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 48, height: 42)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(Color.black.opacity(0.62), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 1))
+        }
+        .padding(.bottom, 12)
     }
 
     var body: some View {
-        NavigationView {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                TabView(selection: $index) {
-                    ForEach(pics.indices, id: \.self) { i in
-                        Group {
-                            if abs(i - index) <= 1 {
-                                RemoteImage(urls: [pics[i].imageUrl ?? "", pics[i].thumbnailUrl ?? ""], referer: pics[i].link, maxPixel: 2000, fill: false, showRetry: true, onDark: true)
-                            } else {
-                                Color.clear
-                            }
+        ZStack {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $index) {
+                ForEach(pics.indices, id: \.self) { i in
+                    Group {
+                        if abs(i - index) <= 1 {
+                            RemoteImage(
+                                urls: [pics[i].imageUrl ?? "", pics[i].thumbnailUrl ?? ""],
+                                referer: pics[i].link,
+                                maxPixel: 2400,
+                                fill: false,
+                                showRetry: true,
+                                onDark: true,
+                                zoomable: true,
+                                onTap: { showUI.toggle() }
+                            )
+                        } else {
+                            Color.clear
                         }
-                        .tag(i)
                     }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                VStack {
-                    Spacer()
-                    controls
+                    .tag(i)
                 }
             }
-            .navigationTitle("\(index + 1) / \(pics.count)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Bitti") { dismiss() } }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea()
+            if showUI {
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer()
+                    bottomBar
+                }
+                .transition(.opacity)
+            }
         }
+        .statusBar(hidden: !showUI)
+        .animation(.easeInOut(duration: 0.2), value: showUI)
         .sheet(item: $vsheet) { s in
             switch s {
             case .safari(let u): SafariView(url: u).ignoresSafeArea()
@@ -1681,16 +2208,163 @@ struct ImageViewer: View {
     }
 }
 
+// MARK: - Crop
+
+struct CropMask: Shape {
+    let hole: CGRect
+    func path(in rect: CGRect) -> Path {
+        var p = Path(rect)
+        p.addRect(hole)
+        return p
+    }
+}
+
+struct CropSheet: View {
+    let image: UIImage
+    let onDone: (UIImage) -> Void
+    @State private var rect: CGRect = .zero
+    @State private var area: CGRect = .zero
+    @State private var base: CGRect? = nil
+    @Environment(\.dismiss) private var dismiss
+
+    private func fittedRect(_ size: CGSize, in box: CGSize) -> CGRect {
+        let s: CGFloat = min(box.width / size.width, box.height / size.height)
+        let w: CGFloat = size.width * s
+        let h: CGFloat = size.height * s
+        return CGRect(x: (box.width - w) / 2, y: (box.height - h) / 2, width: w, height: h)
+    }
+
+    private func clampMove(_ r: CGRect) -> CGRect {
+        let x: CGFloat = min(max(r.origin.x, area.minX), area.maxX - r.width)
+        let y: CGFloat = min(max(r.origin.y, area.minY), area.maxY - r.height)
+        return CGRect(x: x, y: y, width: r.width, height: r.height)
+    }
+
+    private func resize(_ corner: Int, _ b: CGRect, _ dx: CGFloat, _ dy: CGFloat) -> CGRect {
+        let minSize: CGFloat = 60
+        var minX: CGFloat = b.minX
+        var maxX: CGFloat = b.maxX
+        var minY: CGFloat = b.minY
+        var maxY: CGFloat = b.maxY
+        if corner == 0 || corner == 2 {
+            minX = min(max(b.minX + dx, area.minX), b.maxX - minSize)
+        } else {
+            maxX = max(min(b.maxX + dx, area.maxX), b.minX + minSize)
+        }
+        if corner == 0 || corner == 1 {
+            minY = min(max(b.minY + dy, area.minY), b.maxY - minSize)
+        } else {
+            maxY = max(min(b.maxY + dy, area.maxY), b.minY + minSize)
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private func handle(_ corner: Int, _ p: CGPoint) -> some View {
+        Circle()
+            .fill(Color.white)
+            .frame(width: 28, height: 28)
+            .overlay(Circle().strokeBorder(Theme.accent, lineWidth: 3))
+            .position(p)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        if base == nil { base = rect }
+                        if let b = base { rect = resize(corner, b, v.translation.width, v.translation.height) }
+                    }
+                    .onEnded { _ in base = nil }
+            )
+    }
+
+    private var moveGesture: some Gesture {
+        DragGesture()
+            .onChanged { v in
+                if base == nil { base = rect }
+                if let b = base {
+                    rect = clampMove(CGRect(x: b.origin.x + v.translation.width, y: b.origin.y + v.translation.height, width: b.width, height: b.height))
+                }
+            }
+            .onEnded { _ in base = nil }
+    }
+
+    private func apply() {
+        let up = image.upright()
+        guard let cg = up.cgImage, area.width > 0, area.height > 0 else {
+            dismiss()
+            return
+        }
+        let nx: CGFloat = (rect.minX - area.minX) / area.width
+        let ny: CGFloat = (rect.minY - area.minY) / area.height
+        let nw: CGFloat = rect.width / area.width
+        let nh: CGFloat = rect.height / area.height
+        let w: CGFloat = CGFloat(cg.width)
+        let h: CGFloat = CGFloat(cg.height)
+        let crop = CGRect(x: nx * w, y: ny * h, width: nw * w, height: nh * h).integral
+        if let out = cg.cropping(to: crop) {
+            onDone(UIImage(cgImage: out, scale: 1, orientation: .up))
+        }
+        dismiss()
+    }
+
+    var body: some View {
+        NavigationView {
+            GeometryReader { geo in
+                ZStack {
+                    Color.black
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                    CropMask(hole: rect)
+                        .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+                    Rectangle()
+                        .strokeBorder(Color.white, lineWidth: 2)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
+                        .gesture(moveGesture)
+                    handle(0, CGPoint(x: rect.minX, y: rect.minY))
+                    handle(1, CGPoint(x: rect.maxX, y: rect.minY))
+                    handle(2, CGPoint(x: rect.minX, y: rect.maxY))
+                    handle(3, CGPoint(x: rect.maxX, y: rect.maxY))
+                }
+                .onAppear {
+                    area = fittedRect(image.size, in: geo.size)
+                    if rect == .zero { rect = area.insetBy(dx: area.width * 0.08, dy: area.height * 0.08) }
+                }
+            }
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle("Kırp")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("Vazgeç") { dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Uygula") { apply() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Image search
+
 enum ISheet: Identifiable {
     case photo
     case camera
     case web
+    case crop
     case safari(URL)
     var id: String {
         switch self {
         case .photo: return "p"
         case .camera: return "c"
         case .web: return "w"
+        case .crop: return "k"
         case .safari(let u): return "s" + u.absoluteString
         }
     }
@@ -1708,16 +2382,19 @@ struct ImageSearchSheet: View {
     @State private var aiText = ""
     @State private var aiQueries: [String] = []
     @State private var aiErr: String?
+    @State private var notice = ""
     @StateObject private var br = Browser()
     @Environment(\.dismiss) private var dismiss
 
     private func setImage(_ img: UIImage) {
-        image = img
+        let up = img.upright()
+        image = up
         info = VisionInfo(labels: [], texts: [], codes: [])
         aiText = ""
         aiQueries = []
         aiErr = nil
-        analyzeImage(img) { r in info = r }
+        notice = ""
+        analyzeImage(up) { r in info = r }
     }
 
     private func clearAll() {
@@ -1727,6 +2404,19 @@ struct ImageSearchSheet: View {
         aiQueries = []
         aiErr = nil
         aiBusy = false
+        notice = ""
+    }
+
+    private func paste() {
+        if let i = UIPasteboard.general.image {
+            setImage(i)
+        } else {
+            notice = "Panoda görsel yok. Önce bir görseli kopyala."
+        }
+    }
+
+    private func rotate() {
+        if let img = image { setImage(img.rotated90()) }
     }
 
     private func reverse() {
@@ -1734,6 +2424,14 @@ struct ImageSearchSheet: View {
         let r = rev.page(jpegBase64(img))
         br.loadHTML(r.html, base: r.base)
         isheet = .web
+    }
+
+    private func translateText() {
+        let t: String = info.texts.joined(separator: " ")
+        if t.isEmpty { return }
+        if let u = URL(string: "https://translate.google.com/?sl=auto&tl=tr&op=translate&text=" + encodeQuery(t)) {
+            isheet = .safari(u)
+        }
     }
 
     private func describe() {
@@ -1775,39 +2473,52 @@ struct ImageSearchSheet: View {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxHeight: 240)
+                    .frame(maxHeight: 260)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                HStack(spacing: 8) {
+                    Button { isheet = .crop } label: { Label("Kırp", systemImage: "crop") }
+                        .buttonStyle(GhostButtonStyle())
+                    Button { rotate() } label: { Label("Döndür", systemImage: "rotate.right") }
+                        .buttonStyle(GhostButtonStyle())
+                }
             } else {
-                Text("Bir görsel seç ya da fotoğraf çek. Telefon görseldeki nesneleri, yazıları ve QR kodlarını okur; sonra web’de eşleşenleri arayabilirsin.")
+                Text("Bir görsel seç, fotoğraf çek ya da panodan yapıştır. Telefon görseldeki nesneleri, yazıları ve QR kodlarını okur. Sonra web’de eşleşenleri arayabilir, görselin bir bölümünü kırpabilirsin.")
                     .font(.footnote)
                     .foregroundColor(Theme.sub)
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button { isheet = .photo } label: { Label("Galeri", systemImage: "photo.on.rectangle") }
                     .buttonStyle(PrimaryButtonStyle(fill: true))
                 Button { isheet = .camera } label: { Label("Kamera", systemImage: "camera") }
                     .buttonStyle(TonalButtonStyle(fill: true))
                     .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
+                Button { paste() } label: { Label("Pano", systemImage: "doc.on.clipboard") }
+                    .buttonStyle(TonalButtonStyle(fill: true))
+            }
+            if !notice.isEmpty {
+                Text(notice).font(.caption).foregroundColor(Theme.sub)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardStyle()
     }
 
-    private func group(_ title: String, _ items: [String]) -> some View {
+    private func group(_ title: String, _ items: [String], translate: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundColor(Theme.sub)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 6)], alignment: .leading, spacing: 6) {
                 ForEach(items.indices, id: \.self) { i in
+                    let raw: String = items[i]
+                    let shown: String = translate ? trLabel(raw) : raw
                     Button {
-                        if let u = URL(string: items[i]), u.scheme?.hasPrefix("http") == true {
+                        if let u = URL(string: raw), u.scheme?.hasPrefix("http") == true {
                             isheet = .safari(u)
                         } else {
-                            onSearch(items[i])
+                            onSearch(shown)
                             dismiss()
                         }
                     } label: {
-                        Chip(text: items[i], on: false)
+                        Chip(text: shown, on: false)
                     }
                     .buttonStyle(.plain)
                 }
@@ -1820,14 +2531,18 @@ struct ImageSearchSheet: View {
         return VStack(alignment: .leading, spacing: 12) {
             Text("Algılananlar").font(.system(.headline, design: .rounded))
             if empty {
-                Text("Henüz bir şey algılanmadı.").font(.footnote).foregroundColor(Theme.sub)
+                Text("Henüz bir şey algılanmadı. Görsel net değilse kırpıp tekrar dene.").font(.footnote).foregroundColor(Theme.sub)
             }
             if !info.codes.isEmpty { group("QR / barkod", info.codes) }
             if !info.texts.isEmpty { group("Görseldeki yazılar", info.texts) }
-            if !info.labels.isEmpty { group("Nesneler (İngilizce)", info.labels) }
+            if !info.labels.isEmpty { group("Nesneler", info.labels, translate: true) }
             if !info.texts.isEmpty {
-                Button("Yazıları kopyala") { UIPasteboard.general.string = info.texts.joined(separator: "\n") }
-                    .buttonStyle(GhostButtonStyle())
+                HStack(spacing: 8) {
+                    Button("Yazıları kopyala") { UIPasteboard.general.string = info.texts.joined(separator: "\n") }
+                        .buttonStyle(GhostButtonStyle())
+                    Button("Çevir") { translateText() }
+                        .buttonStyle(GhostButtonStyle())
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1840,7 +2555,9 @@ struct ImageSearchSheet: View {
             SegPick(options: Reverse.allCases, label: { $0.rawValue }, selection: $rev)
             Button { reverse() } label: { Label("Eşleştir", systemImage: "magnifyingglass") }
                 .buttonStyle(PrimaryButtonStyle(fill: true))
-            Text("Görsel seçtiğin serviste açılır, sonuçlar o sitede görünür.").font(.caption).foregroundColor(Theme.sub)
+            Text("Görsel seçtiğin serviste açılır, sonuçlar o sitede görünür. Görselin yalnızca bir bölümünü aramak için önce kırp.")
+                .font(.caption)
+                .foregroundColor(Theme.sub)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardStyle()
@@ -1880,8 +2597,8 @@ struct ImageSearchSheet: View {
                     VStack(spacing: 14) {
                         pickCard
                         if image != nil {
-                            detectedCard
                             reverseCard
+                            detectedCard
                             if ai.ready { aiCard }
                         }
                     }
@@ -1906,11 +2623,281 @@ struct ImageSearchSheet: View {
             case .photo: PhotoPicker { img in setImage(img) }
             case .camera: CameraPicker { img in setImage(img) }
             case .web: WebSheet(br: br)
+            case .crop: CropSheet(image: image ?? UIImage(), onDone: { img in setImage(img) })
             case .safari(let u): SafariView(url: u).ignoresSafeArea()
             }
         }
     }
 }
+
+// MARK: - Video moment search
+
+enum PSheet: Identifiable {
+    case video
+    case reference
+    var id: String {
+        switch self {
+        case .video: return "video"
+        case .reference: return "reference"
+        }
+    }
+}
+
+@MainActor
+struct VideoMomentSheet: View {
+    let ai: AIConfig
+    @State private var videoURL: URL?
+    @State private var duration: Double = 0
+    @State private var player = AVPlayer()
+    @State private var mode = 0
+    @State private var query = ""
+    @State private var reference: UIImage?
+    @State private var start: Double = 0
+    @State private var end: Double = 0
+    @State private var psheet: PSheet?
+    @State private var toast = ""
+    @StateObject private var scanner = VideoScanner()
+    @Environment(\.dismiss) private var dismiss
+
+    private var videoBtnTitle: String { videoURL == nil ? "Video seç" : "Başka video seç" }
+
+    private var canScan: Bool {
+        if videoURL == nil { return false }
+        if mode == 1 { return reference != nil }
+        return !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func setVideo(_ url: URL) {
+        videoURL = url
+        scanner.moments = []
+        scanner.status = ""
+        scanner.error = nil
+        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        Task {
+            let d: Double = ((try? await AVURLAsset(url: url).load(.duration))?.seconds) ?? 0
+            duration = d.isFinite ? d : 0
+            start = 0
+            end = duration
+        }
+    }
+
+    private func seek(_ t: Double) {
+        let time = CMTime(seconds: t, preferredTimescale: 600)
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        player.play()
+    }
+
+    private func startScan() {
+        guard let url = videoURL else { return }
+        let e: Double = max(end, start + 1)
+        scanner.run(mode: mode, url: url, start: start, end: e, query: query, reference: reference, ai: ai)
+    }
+
+    private func showToast(_ t: String) {
+        toast = t
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if toast == t { toast = "" }
+        }
+    }
+
+    private var pickCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if videoURL == nil {
+                Text("Galerinden bir video seç. Telefon videodaki kareleri tarar, aradığın anı bulup o saniyeden oynatır.")
+                    .font(.footnote)
+                    .foregroundColor(Theme.sub)
+            } else {
+                Text("Süre: " + timeString(duration)).font(.caption).foregroundColor(Theme.sub)
+            }
+            Button { psheet = .video } label: { Label(videoBtnTitle, systemImage: "video") }
+                .buttonStyle(PrimaryButtonStyle(fill: true))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+    }
+
+    private var modeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Nasıl arayacaksın?").font(.system(.headline, design: .rounded))
+            SegPick(options: [0, 1, 2], label: { $0 == 0 ? "Yazı" : ($0 == 1 ? "Benzer kare" : "AI tarifi") }, selection: $mode)
+            if mode == 0 {
+                TextField("Videoda geçen yazı", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .inputStyle()
+                Text("Ekranda ya da tabelada görünen yazıyı bulur. Cihazda çalışır, internet gerekmez.")
+                    .font(.caption)
+                    .foregroundColor(Theme.sub)
+            } else if mode == 1 {
+                if let r = reference {
+                    Image(uiImage: r)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: 140)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                Button { psheet = .reference } label: { Label(reference == nil ? "Aranacak görseli seç" : "Başka görsel seç", systemImage: "photo") }
+                    .buttonStyle(TonalButtonStyle(fill: true))
+                Text("Seçtiğin görsele en çok benzeyen kareleri bulur. Cihazda çalışır.")
+                    .font(.caption)
+                    .foregroundColor(Theme.sub)
+            } else {
+                TextField("Anı tarif et (ör. kırmızı arabanın döndüğü an)", text: $query)
+                    .inputStyle()
+                Text(ai.ready ? "Seçilen kareler yapay zekâ servisine gönderilir. Tarifi ne kadar net yazarsan sonuç o kadar iyi olur." : "Bunun için ⚙️ Ayarlar’dan bir yapay zekâ sağlayıcısı (Gemini ya da görsel destekleyen bir model) bağlamalısın.")
+                    .font(.caption)
+                    .foregroundColor(Theme.sub)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+    }
+
+    private var rangeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Taranacak aralık").font(.system(.headline, design: .rounded))
+            HStack {
+                Text("Başlangıç").font(.footnote).foregroundColor(Theme.sub)
+                Spacer()
+                Text(timeString(start)).font(.footnote.weight(.semibold)).foregroundColor(Theme.text)
+            }
+            Slider(value: $start, in: 0...max(duration, 1))
+            HStack {
+                Text("Bitiş").font(.footnote).foregroundColor(Theme.sub)
+                Spacer()
+                Text(timeString(end)).font(.footnote.weight(.semibold)).foregroundColor(Theme.text)
+            }
+            Slider(value: $end, in: 0...max(duration, 1))
+            Text("Aralığı daraltırsan arama hem hızlanır hem daha isabetli olur.")
+                .font(.caption)
+                .foregroundColor(Theme.sub)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+        .onChange(of: start) { v in
+            if end < v + 1 { end = min(duration, v + 1) }
+        }
+        .onChange(of: end) { v in
+            if v < start + 1 { start = max(0, v - 1) }
+        }
+    }
+
+    private var scanCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if scanner.busy {
+                ProgressView(value: scanner.progress).tint(Theme.accent)
+                Text(scanner.status).font(.footnote).foregroundColor(Theme.sub)
+                Button("Durdur") { scanner.cancel() }
+                    .buttonStyle(TonalButtonStyle(fill: true, tint: Color.red))
+            } else {
+                Button { startScan() } label: { Label("Anı ara", systemImage: "magnifyingglass") }
+                    .buttonStyle(PrimaryButtonStyle(fill: true))
+                    .disabled(!canScan)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+    }
+
+    private func momentRow(_ m: Moment) -> some View {
+        Button { seek(m.time) } label: {
+            HStack(spacing: 12) {
+                Image(uiImage: m.image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 112, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(timeString(m.time)).font(.system(.headline, design: .rounded)).foregroundColor(Theme.text)
+                    if !m.note.isEmpty {
+                        Text(m.note).font(.caption).foregroundColor(Theme.sub).lineLimit(2).multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer()
+                Image(systemName: "play.fill").foregroundColor(Theme.accent)
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(10)
+        .background(Theme.field, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contextMenu {
+            Button("Kareyi Fotoğraflara kaydet") {
+                UIImageWriteToSavedPhotosAlbum(m.image, nil, nil, nil)
+                showToast("Kare kaydedildi")
+            }
+            Button("Zamanı kopyala") { UIPasteboard.general.string = timeString(m.time) }
+        }
+    }
+
+    private var resultsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Bulunan anlar").font(.system(.headline, design: .rounded))
+            if let e = scanner.error {
+                Text(e).font(.footnote).foregroundColor(.red)
+            } else if !scanner.status.isEmpty && !scanner.busy {
+                Text(scanner.status).font(.footnote).foregroundColor(Theme.sub)
+            }
+            ForEach(scanner.moments) { m in
+                momentRow(m)
+            }
+            if !scanner.moments.isEmpty {
+                Text("Bir ana dokununca video o saniyeden oynar. Uzun basarak kareyi kaydedebilirsin.")
+                    .font(.caption)
+                    .foregroundColor(Theme.sub)
+            }
+            if !toast.isEmpty {
+                Text(toast).font(.caption).foregroundColor(Theme.accent)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+    }
+
+    var body: some View {
+        NavigationView {
+            ZStack {
+                AppBackground()
+                VStack(spacing: 10) {
+                    if videoURL != nil {
+                        VideoPlayer(player: player)
+                            .frame(height: 200)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .padding(.horizontal, 12)
+                    }
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            pickCard
+                            if videoURL != nil {
+                                modeCard
+                                if duration > 2 { rangeCard }
+                                scanCard
+                                if !scanner.moments.isEmpty || !scanner.status.isEmpty || scanner.error != nil {
+                                    resultsCard
+                                }
+                            }
+                        }
+                        .padding(12)
+                    }
+                }
+            }
+            .navigationTitle("Videoda an ara")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Bitti") { dismiss() } }
+        }
+        .sheet(item: $psheet) { s in
+            switch s {
+            case .video: VideoPicker { url in setVideo(url) }
+            case .reference: PhotoPicker { img in reference = img }
+            }
+        }
+        .onDisappear {
+            player.pause()
+            scanner.cancel()
+        }
+    }
+}
+
 
 struct AdvancedSheet: View {
     let initial: String
@@ -2224,7 +3211,7 @@ enum Sheet: Identifiable {
     case library
     case advanced
     case imageSearch
-    case viewer(Int)
+    case video
     case safari(URL)
     case share(String)
     var id: String {
@@ -2233,7 +3220,7 @@ enum Sheet: Identifiable {
         case .library: return "library"
         case .advanced: return "advanced"
         case .imageSearch: return "imageSearch"
-        case .viewer(let i): return "viewer\(i)"
+        case .video: return "video"
         case .safari(let u): return "safari" + u.absoluteString
         case .share(let t): return "share" + String(t.hashValue)
         }
@@ -2259,6 +3246,10 @@ struct ContentView: View {
     @State private var q = ""
     @State private var kind = SearchKind.web
     @State private var tbs = ""
+    @State private var imgSize = ""
+    @State private var imgType = ""
+    @State private var imgColor = ""
+    @State private var viewer: ViewerItem?
     @State private var sheet: Sheet?
     @State private var aiText = ""
     @State private var aiBusy = false
@@ -2278,7 +3269,20 @@ struct ContentView: View {
         default: return "tr"
         }
     }
-    private var cfg: SearchCfg { SearchCfg(key: key, gl: region, hl: hl, tbs: tbs) }
+    private var fullTbs: String {
+        var parts: [String] = []
+        if !tbs.isEmpty { parts.append(tbs) }
+        if kind == .images {
+            if !imgSize.isEmpty { parts.append("isz:" + imgSize) }
+            if !imgType.isEmpty { parts.append("itp:" + imgType) }
+            if !imgColor.isEmpty {
+                parts.append("ic:specific")
+                parts.append("isc:" + imgColor)
+            }
+        }
+        return parts.joined(separator: ",")
+    }
+    private var cfg: SearchCfg { SearchCfg(key: key, gl: region, hl: hl, tbs: fullTbs) }
     private var aiCfg: AIConfig {
         AIConfig(provider: provider, gKey: gKey, gModel: gModel, oaBase: oaBase, oaKey: oaKey, oaModel: oaModel)
     }
@@ -2314,6 +3318,9 @@ struct ContentView: View {
         q = ""
         kind = .web
         tbs = ""
+        imgSize = ""
+        imgType = ""
+        imgColor = ""
         aiText = ""
         aiErr = nil
         aiBusy = false
@@ -2400,6 +3407,10 @@ struct ContentView: View {
         } else if let u = URL(string: engine.url(t, kind)) {
             present(.safari(u))
         }
+    }
+
+    private func reloadImages() {
+        if hasKey && !store.q.isEmpty && kind == .images { runLoad(store.q, more: false) }
     }
 
     private func setKind(_ k: SearchKind) {
@@ -2498,6 +3509,12 @@ struct ContentView: View {
         .sheet(item: $sheet) { s in
             sheetContent(s).preferredColorScheme(schemePref)
         }
+        .fullScreenCover(item: $viewer) { v in
+            ImageViewer(pics: store.pics, index: v.index, onSaveLink: { p in
+                saveLink(title: p.title ?? "Görsel", url: p.link ?? p.imageUrl ?? "", sub: p.source ?? "")
+            })
+            .preferredColorScheme(.dark)
+        }
         .onChange(of: q) { new in
             if focused { store.suggest(new, hl: hl) }
         }
@@ -2507,6 +3524,9 @@ struct ContentView: View {
         .onChange(of: region) { _ in
             if hasKey && !store.q.isEmpty { runLoad(store.q, more: false) }
         }
+        .onChange(of: imgSize) { _ in reloadImages() }
+        .onChange(of: imgType) { _ in reloadImages() }
+        .onChange(of: imgColor) { _ in reloadImages() }
         .preferredColorScheme(schemePref)
     }
 
@@ -2524,8 +3544,8 @@ struct ContentView: View {
             AdvancedSheet(initial: q, onApply: { t in search(t) })
         case .imageSearch:
             ImageSearchSheet(ai: aiCfg, onSearch: { t in search(t) })
-        case .viewer(let i):
-            ImageViewer(pics: store.pics, index: i)
+        case .video:
+            VideoMomentSheet(ai: aiCfg)
         case .safari(let u):
             SafariView(url: u).ignoresSafeArea()
         case .share(let t):
@@ -2648,6 +3668,29 @@ struct ContentView: View {
         }
     }
 
+    private var sizeLabel: String {
+        switch imgSize {
+        case "l": return "Büyük"
+        case "m": return "Orta"
+        case "i": return "Simge"
+        default: return "Boyut"
+        }
+    }
+    private var typeLabel: String {
+        switch imgType {
+        case "photo": return "Fotoğraf"
+        case "face": return "Yüz"
+        case "lineart": return "Çizim"
+        case "clipart": return "Küçük resim"
+        case "animated": return "Animasyon"
+        default: return "Tür"
+        }
+    }
+    private var colorLabel: String {
+        let names: [String: String] = ["red": "Kırmızı", "orange": "Turuncu", "yellow": "Sarı", "green": "Yeşil", "teal": "Turkuaz", "blue": "Mavi", "purple": "Mor", "pink": "Pembe", "white": "Beyaz", "gray": "Gri", "black": "Siyah", "brown": "Kahverengi"]
+        return names[imgColor] ?? "Renk"
+    }
+
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -2675,7 +3718,52 @@ struct ContentView: View {
                 }
                 Button { sheet = .advanced } label: { pill("slider.horizontal.3", "Gelişmiş") }
                     .buttonStyle(.plain)
+                if kind == .images {
+                    Menu {
+                        Picker("Boyut", selection: $imgSize) {
+                            Text("Her boyut").tag("")
+                            Text("Büyük").tag("l")
+                            Text("Orta").tag("m")
+                            Text("Simge").tag("i")
+                        }
+                    } label: {
+                        pill("arrow.up.left.and.arrow.down.right", sizeLabel)
+                    }
+                    Menu {
+                        Picker("Tür", selection: $imgType) {
+                            Text("Her tür").tag("")
+                            Text("Fotoğraf").tag("photo")
+                            Text("Yüz").tag("face")
+                            Text("Çizim").tag("lineart")
+                            Text("Küçük resim").tag("clipart")
+                            Text("Animasyon").tag("animated")
+                        }
+                    } label: {
+                        pill("photo.on.rectangle", typeLabel)
+                    }
+                    Menu {
+                        Picker("Renk", selection: $imgColor) {
+                            Text("Her renk").tag("")
+                            Text("Kırmızı").tag("red")
+                            Text("Turuncu").tag("orange")
+                            Text("Sarı").tag("yellow")
+                            Text("Yeşil").tag("green")
+                            Text("Turkuaz").tag("teal")
+                            Text("Mavi").tag("blue")
+                            Text("Mor").tag("purple")
+                            Text("Pembe").tag("pink")
+                            Text("Beyaz").tag("white")
+                            Text("Gri").tag("gray")
+                            Text("Siyah").tag("black")
+                            Text("Kahverengi").tag("brown")
+                        }
+                    } label: {
+                        pill("paintpalette", colorLabel)
+                    }
+                }
                 Button { sheet = .imageSearch } label: { pill("camera.viewfinder", "Görselle ara") }
+                    .buttonStyle(.plain)
+                Button { sheet = .video } label: { pill("video", "Videoda an ara") }
                     .buttonStyle(.plain)
                 if !hasKey {
                     Menu {
@@ -2709,10 +3797,28 @@ struct ContentView: View {
     private var homeCards: some View {
         VStack(spacing: 14) {
             if !hasKey { keylessCard }
+            toolsCard
             if !history.isEmpty { recentCard }
             quickCard
             tipsCard
         }
+    }
+
+    private var toolsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Araçlar").font(.system(.headline, design: .rounded))
+            HStack(spacing: 8) {
+                Button { sheet = .imageSearch } label: { Label("Görselle ara", systemImage: "camera.viewfinder") }
+                    .buttonStyle(PrimaryButtonStyle(fill: true))
+                Button { sheet = .video } label: { Label("Videoda an ara", systemImage: "video") }
+                    .buttonStyle(TonalButtonStyle(fill: true))
+            }
+            Text("Görselden nesne, yazı ve QR oku, web’de eşleştir. Videoda yazıyla, benzer kareyle ya da tarifle bir anı bul.")
+                .font(.caption)
+                .foregroundColor(Theme.sub)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
     }
 
     private var keylessCard: some View {
@@ -2949,7 +4055,7 @@ struct ContentView: View {
         VStack(spacing: 12) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(store.pics.indices, id: \.self) { i in
-                    PicCell(pic: store.pics[i], onTap: { present(.viewer(i)) })
+                    PicCell(pic: store.pics[i], onTap: { viewer = ViewerItem(index: i) })
                 }
             }
             if !store.pics.isEmpty { moreButton }
