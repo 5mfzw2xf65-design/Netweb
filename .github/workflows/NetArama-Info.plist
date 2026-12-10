@@ -7,8 +7,8 @@
 <key>CFBundleName</key><string>Net Arama</string>
 <key>CFBundleDisplayName</key><string>Net Arama</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>3.1</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>3.2</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>MinimumOSVersion</key><string>15.0</string>
 <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array></dict></dict>
