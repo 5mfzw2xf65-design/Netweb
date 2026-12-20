@@ -4124,7 +4124,7 @@ struct NetAramaApp: App {
     init() {
         let nav = UINavigationBarAppearance()
         nav.configureWithOpaqueBackground()
-        nav.backgroundColor = UIColor { t in t.userInterfaceStyle == .dark ? UIColor(hex: 0x0B1020) : UIColor(hex: 0xF3F6FD) }
+        nav.backgroundColor = UIColor { t in t.userInterfaceStyle == .dark ? UIColor(hex: 0x090D14) : UIColor(hex: 0xF5F7FA) }
         nav.shadowColor = UIColor.clear
         UINavigationBar.appearance().standardAppearance = nav
         UINavigationBar.appearance().scrollEdgeAppearance = nav
