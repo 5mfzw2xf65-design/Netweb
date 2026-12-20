@@ -46,7 +46,7 @@ struct AppBackground: View {
         ZStack(alignment: .top) {
             Theme.bg
             LinearGradient(colors: [Theme.accent.opacity(0.16), Theme.accent.opacity(0)], startPoint: .top, endPoint: .bottom)
-                .frame(height: 280)
+                .frame(height: 340)
         }
         .ignoresSafeArea()
     }
@@ -55,10 +55,10 @@ struct AppBackground: View {
 struct CardStyle: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(16)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.stroke, lineWidth: 1))
-            .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 6)
+            .padding(18)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 25, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).strokeBorder(Theme.stroke.opacity(0.82), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.10), radius: 20, x: 0, y: 9)
     }
 }
 
@@ -3118,6 +3118,14 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         section {
+                            VStack(alignment: .leading, spacing: 7) {
+                                Text("NETWEB PREFERENCES").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundColor(Theme.accent)
+                                Text("Arama deneyimini kendine göre ayarla.").font(.system(size: 21, weight: .bold, design: .rounded)).foregroundColor(Theme.text)
+                                Text("Arama motorları, bölge, yapay zekâ bağlantısı ve gizlilik kontrolleri.")
+                                    .font(.system(size: 12)).foregroundColor(Theme.sub)
+                            }
+                        }
+                        section {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("Serper arama anahtarı").font(.system(.headline, design: .rounded))
                                 tf("Anahtar", $key)
@@ -3243,6 +3251,7 @@ struct ContentView: View {
     @AppStorage("links") private var linksJSON = "[]"
     @AppStorage("reqCount") private var reqCount = 0
     @StateObject private var store = Store()
+    @State private var selectedTab = 0
     @State private var q = ""
     @State private var kind = SearchKind.web
     @State private var tbs = ""
@@ -3474,18 +3483,176 @@ struct ContentView: View {
         }
     }
 
-    // MARK: body
+    // MARK: premium navigation
+
+    private var netHero: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 7) {
+                Image(systemName: "sparkle.magnifyingglass")
+                    .font(.system(size: 13, weight: .bold))
+                Text("NETWEB  •  SMART DISCOVERY")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .tracking(1.4)
+                Spacer()
+                Text(hasKey ? "PRO SEARCH" : "QUICK SEARCH")
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Theme.accent.opacity(0.14), in: Capsule())
+            }
+            .foregroundColor(Theme.accent)
+            Text(selectedTab == 1 ? "Keşfetmeye başla." : "Merak ettiğin her şey, tek yerde.")
+                .font(.system(size: 25, weight: .bold, design: .rounded))
+                .foregroundColor(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Web, görsel, haber, video ve alışveriş sonuçlarını tek bir akışta keşfet.")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(Theme.sub)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 4)
+    }
+
+    private var exploreHub: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            netHero
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                exploreTile("Görseller", detail: "Fotoğraf ve çizimler", icon: "photo.on.rectangle.angled", tint: Theme.accent) { selectedTab = 0; search(q.isEmpty ? "ilham veren tasarım" : q, kindOverride: .images) }
+                exploreTile("Haberler", detail: "Güncel başlıklar", icon: "newspaper", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "son dakika haberleri" : q, kindOverride: .news) }
+                exploreTile("Videolar", detail: "İzlenecek içerikler", icon: "play.rectangle", tint: Theme.violet) { selectedTab = 0; search(q.isEmpty ? "popüler videolar" : q, kindOverride: .videos) }
+                exploreTile("Alışveriş", detail: "Ürün ve fiyatlar", icon: "bag", tint: Theme.accent) { selectedTab = 0; search(q.isEmpty ? "popüler teknoloji ürünleri" : q, kindOverride: .shopping) }
+                exploreTile("Yakınımda", detail: "Yerel keşif", icon: "location", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "yakınımdaki popüler yerler" : q, kindOverride: .places) }
+                exploreTile("Görselle ara", detail: "Kameranı kullan", icon: "camera.viewfinder", tint: Theme.violet) { selectedTab = 0; sheet = .imageSearch }
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                Text("AKILLI ARAÇLAR").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundColor(Theme.sub)
+                Button { sheet = .advanced } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "slider.horizontal.3").font(.system(size: 18, weight: .semibold)).foregroundColor(Theme.accent)
+                            .frame(width: 42, height: 42).background(Theme.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Gelişmiş arama").font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundColor(Theme.text)
+                            Text("Sorgunu filtrelerle hassaslaştır").font(.system(size: 12)).foregroundColor(Theme.sub)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundColor(Theme.sub)
+                    }.padding(13).background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+                }.buttonStyle(.plain)
+                Button { sheet = .video } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "film.stack").font(.system(size: 18, weight: .semibold)).foregroundColor(Theme.violet)
+                            .frame(width: 42, height: 42).background(Theme.violet.opacity(0.13), in: RoundedRectangle(cornerRadius: 14))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Videoda an bul").font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundColor(Theme.text)
+                            Text("Metin veya görsel ipucuyla kare ara").font(.system(size: 12)).foregroundColor(Theme.sub)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundColor(Theme.sub)
+                    }.padding(13).background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
+                }.buttonStyle(.plain)
+            }.padding(16).background(Theme.card, in: RoundedRectangle(cornerRadius: 22)).overlay(RoundedRectangle(cornerRadius: 22).stroke(Theme.stroke, lineWidth: 1))
+        }.padding(.horizontal, 14).padding(.bottom, 18)
+    }
+
+    private func exploreTile(_ title: String, detail: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 12) {
+                Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundColor(tint)
+                    .frame(width: 44, height: 44).background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 15, weight: .bold, design: .rounded)).foregroundColor(Theme.text)
+                    Text(detail).font(.system(size: 11, weight: .medium)).foregroundColor(Theme.sub).lineLimit(2)
+                }
+                HStack { Text("KEŞFET").font(.system(size: 9, weight: .bold, design: .rounded)).tracking(1); Spacer(); Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .bold)) }
+                    .foregroundColor(tint)
+            }
+            .frame(maxWidth: .infinity, minHeight: 132, alignment: .leading)
+            .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+        }.buttonStyle(.plain)
+    }
+
+    private var libraryHub: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            netHero
+            VStack(alignment: .leading, spacing: 8) {
+                Text("KÜTÜPHANEN").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundColor(Theme.sub)
+                Text("Aramalarını ve bağlantılarını sakla.").font(.system(size: 17, weight: .semibold, design: .rounded)).foregroundColor(Theme.text)
+                HStack(spacing: 10) {
+                    statCard("GEÇMİŞ", "\(history.count)", "clock.arrow.circlepath")
+                    statCard("KAYITLI", "\(links.count)", "bookmark")
+                }
+                Button { sheet = .library } label: { Label("Kütüphaneyi aç", systemImage: "arrow.right") }
+                    .buttonStyle(PrimaryButtonStyle(fill: true))
+            }.cardStyle()
+        }.padding(.horizontal, 14)
+    }
+
+    private var settingsHub: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            netHero
+            VStack(alignment: .leading, spacing: 10) {
+                Text("KİŞİSELLEŞTİR").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(1.4).foregroundColor(Theme.sub)
+                Text("Arama deneyimini yönet.").font(.system(size: 18, weight: .bold, design: .rounded)).foregroundColor(Theme.text)
+                HStack { Label(hasKey ? "Serper bağlı" : "Serper bağlı değil", systemImage: hasKey ? "checkmark.circle.fill" : "circle").foregroundColor(hasKey ? Theme.accent : Theme.sub); Spacer() }
+                HStack { Label("Bölge: \(region == "tr" ? "Türkiye" : region.uppercased())", systemImage: "globe"); Spacer() }
+                    .foregroundColor(Theme.sub)
+                Button { sheet = .settings } label: { Label("Tüm ayarları aç", systemImage: "gearshape.fill") }
+                    .buttonStyle(PrimaryButtonStyle(fill: true))
+            }.cardStyle()
+        }.padding(.horizontal, 14)
+    }
+
+    private func statCard(_ title: String, _ value: String, _ icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Image(systemName: icon).foregroundColor(Theme.accent)
+            Text(value).font(.system(size: 22, weight: .bold, design: .rounded)).foregroundColor(Theme.text)
+            Text(title).font(.system(size: 9, weight: .bold, design: .rounded)).tracking(1).foregroundColor(Theme.sub)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(13).background(Theme.field, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var bottomNavigation: some View {
+        HStack(spacing: 0) {
+            tabButton("Ara", icon: "magnifyingglass", index: 0)
+            tabButton("Keşfet", icon: "safari", index: 1)
+            tabButton("Kütüphane", icon: "bookmark", index: 2)
+            tabButton("Ayarlar", icon: "slider.horizontal.3", index: 3)
+        }
+        .padding(.top, 9).padding(.bottom, 5).background(.ultraThinMaterial)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.stroke.opacity(0.8)).frame(height: 0.7) }
+    }
+
+    private func tabButton(_ title: String, icon: String, index: Int) -> some View {
+        Button {
+            tap()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { selectedTab = index }
+            if index == 0 { focused = false }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 17, weight: selectedTab == index ? .bold : .medium))
+                Text(title).font(.system(size: 9, weight: selectedTab == index ? .bold : .medium, design: .rounded))
+            }
+            .foregroundColor(selectedTab == index ? Theme.accent : Theme.sub)
+            .frame(maxWidth: .infinity).frame(height: 42)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
 
     var body: some View {
         NavigationView {
             ZStack {
                 AppBackground()
-                VStack(spacing: 10) {
-                    header
+                VStack(spacing: 8) {
+                    if selectedTab == 0 { header }
                     ScrollView {
-                        content
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 24)
+                        Group {
+                            switch selectedTab {
+                            case 0: content
+                            case 1: exploreHub
+                            case 2: libraryHub
+                            default: settingsHub
+                            }
+                        }
+                        .padding(.bottom, 18)
                     }
                 }
             }
@@ -3493,11 +3660,15 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem(placement: .principal) { titleView }
                 ToolbarItemGroup(placement: .navigationBarLeading) {
-                    Button { resetSearch() } label: { Image(systemName: "arrow.counterclockwise") }
-                        .disabled(q.isEmpty && store.q.isEmpty)
-                        .accessibilityLabel("Sıfırla")
-                    Button { sheet = .library } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .accessibilityLabel("Geçmiş ve kayıtlılar")
+                    if selectedTab == 0 {
+                        Button { resetSearch() } label: { Image(systemName: "arrow.counterclockwise") }
+                            .disabled(q.isEmpty && store.q.isEmpty)
+                            .accessibilityLabel("Sıfırla")
+                    }
+                    if selectedTab == 2 {
+                        Button { sheet = .library } label: { Image(systemName: "clock.arrow.circlepath") }
+                            .accessibilityLabel("Geçmiş ve kayıtlılar")
+                    }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { sheet = .settings } label: { Image(systemName: "gearshape") }
@@ -3506,6 +3677,7 @@ struct ContentView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .safeAreaInset(edge: .bottom) { bottomNavigation }
         .sheet(item: $sheet) { s in
             sheetContent(s).preferredColorScheme(schemePref)
         }
