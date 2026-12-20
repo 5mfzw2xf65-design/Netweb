@@ -27,15 +27,15 @@ extension Color {
 }
 
 enum Theme {
-    static let bg = Color.dyn(0xF3F6FD, 0x0B1020)
-    static let card = Color.dyn(0xFFFFFF, 0x131A33)
-    static let field = Color.dyn(0xEAF0FB, 0x1B2442)
-    static let stroke = Color.dyn(0xDCE5F5, 0x263055)
-    static let text = Color.dyn(0x101A33, 0xF1F5FF)
-    static let sub = Color.dyn(0x5C6A8A, 0x9CA8C9)
-    static let accent = Color.dyn(0x2F7BFF, 0x7DB4FF)
-    static let blue = Color(hex: 0x2F8CFF)
-    static let violet = Color(hex: 0x7C4DFF)
+    static let bg = Color.dyn(0xF5F7FA, 0x090D14)
+    static let card = Color.dyn(0xFFFFFF, 0x121A24)
+    static let field = Color.dyn(0xEDF2F7, 0x1A2633)
+    static let stroke = Color.dyn(0xDCE4EC, 0x293947)
+    static let text = Color.dyn(0x14202B, 0xF1F6FA)
+    static let sub = Color.dyn(0x667789, 0x9BAFBE)
+    static let accent = Color.dyn(0x087F8C, 0x55D6C2)
+    static let blue = Color(hex: 0x087F8C)
+    static let violet = Color(hex: 0x42B7A5)
     static var gradient: LinearGradient {
         LinearGradient(colors: [blue, violet], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
