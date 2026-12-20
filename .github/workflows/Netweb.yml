@@ -1,10 +1,9 @@
-name: Build IPA
+name: Net Arama iOS IPA
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - '.github/workflows/Netweb.yml'
       - '.github/workflows/NetArama.swift'
@@ -20,75 +19,73 @@ concurrency:
 
 jobs:
   build:
-    name: Build Net Arama IPA
+    name: Compile and package Net Arama
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show build environment
+      - name: Inspect Apple toolchain
         run: |
+          set -euo pipefail
           xcodebuild -version
           swift --version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Validate app resources
+      - name: Validate source and app resources
         run: |
+          set -euo pipefail
           test -s .github/workflows/NetArama.swift
           test -s .github/workflows/NetArama-Info.plist
           test -s .github/workflows/NetArama-icon180.png
           plutil -lint .github/workflows/NetArama-Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' .github/workflows/NetArama-Info.plist
           sips -g pixelWidth -g pixelHeight .github/workflows/NetArama-icon180.png
 
-      - name: Compile iOS application
+      - name: Compile for physical iPhone
         shell: bash
         run: |
           set -euo pipefail
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
           APP="$GITHUB_WORKSPACE/build/Payload/NetArama.app"
           mkdir -p "$APP"
-          xcrun swiftc \
-            -parse-as-library \
-            -swift-version 5 \
-            -O \
-            -sdk "$SDK" \
-            -target arm64-apple-ios15.0 \
-            -o "$APP/NetArama" \
-            .github/workflows/NetArama.swift
+          xcrun swiftc -parse-as-library -swift-version 5 -O \
+            -sdk "$SDK" -target arm64-apple-ios15.0 \
+            -o "$APP/NetArama" .github/workflows/NetArama.swift
           cp .github/workflows/NetArama-Info.plist "$APP/Info.plist"
           cp .github/workflows/NetArama-icon180.png "$APP/AppIcon60x60@3x.png"
           sips -z 120 120 .github/workflows/NetArama-icon180.png --out "$APP/AppIcon60x60@2x.png"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable NetArama" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.netarama.app" "$APP/Info.plist"
           test -x "$APP/NetArama"
           file "$APP/NetArama"
+          plutil -lint "$APP/Info.plist"
 
-      - name: Package IPA
+      - name: Package and verify IPA
         run: |
           set -euo pipefail
           cd build
           /usr/bin/zip -qry NetArama.ipa Payload
           test -s NetArama.ipa
-          unzip -l NetArama.ipa
+          unzip -t NetArama.ipa
+          unzip -l NetArama.ipa | grep 'Payload/NetArama.app/NetArama'
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NetArama-ipa
+          name: NetArama-iOS-IPA
           path: build/NetArama.ipa
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish latest release
+      - name: Publish latest IPA release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="net-arama-latest"
-          TITLE="Net Arama (son sürüm)"
-          NOTES="Net Arama iOS IPA. ESign veya uyumlu bir sideload aracıyla imzalayıp yükleyin."
+          TITLE="Net Arama · iOS IPA"
+          NOTES="Net Arama iOS uygulamasının son unsigned IPA derlemesi. Gerçek cihaza yüklemek için ESign, SideStore veya uyumlu bir sideload aracıyla imzalanmalıdır."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/NetArama.ipa --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
