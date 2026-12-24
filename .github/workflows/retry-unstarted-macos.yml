@@ -3,7 +3,7 @@ name: Retry unstarted macOS builds
 on:
   workflow_run:
     workflows:
-      - Build IPA
+      - Net Arama iOS IPA
     types:
       - completed
 
