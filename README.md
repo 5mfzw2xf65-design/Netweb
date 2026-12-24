@@ -25,6 +25,13 @@ Minimum iOS sürümü: iOS 15. Hedef mimari: arm64.
 
 > Bu workflow imzasız IPA üretir. Gerçek iPhone'a yüklemek için IPA'yı ESign, SideStore veya benzeri bir sideload aracıyla kendi sertifikanla imzalaman gerekir. İmzasız IPA doğrudan yüklenemez.
 
+## Güvenlik ve gizlilik
+
+- Serper, Gemini ve OpenAI uyumlu sağlayıcı anahtarları iOS Keychain'de saklanır. Önceki sürümlerde UserDefaults'ta bulunan anahtarlar ilk açılışta Keychain'e taşınır ve eski kayıt silinir.
+- Keychain kayıtları yalnızca bu cihaza bağlıdır ve ilk kilit açılışından sonra erişilebilir.
+- App Transport Security genel olarak kapatılmaz; yalnızca yerel ağ adreslerine ATS istisnası tanınır. Uzak servislerde HTTPS kullanın.
+- API anahtarlarını GitHub kaynak koduna veya issue'lara eklemeyin.
+
 ## API yapılandırması
 
 Arama sonuçlarının yapılandırılmış şekilde uygulama içinde gösterilmesi için uygulama ayarlarından Serper API anahtarı girilmelidir. API anahtarını kaynak koda veya GitHub deposuna ekleme; uygulama ayarlarında cihazında tut.
