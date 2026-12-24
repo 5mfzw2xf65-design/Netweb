@@ -1744,6 +1744,9 @@ final class Store: ObservableObject {
     func load(_ query: String, _ kind: SearchKind, _ cfg: SearchCfg, loadMore: Bool = false) async -> Bool {
         let newSig = query + "|" + cfg.gl + "|" + cfg.hl + "|" + cfg.tbs + "|" + (cfg.location ?? "")
         if newSig != sig {
+            // Invalidate any in-flight request for the previous query/filter/location.
+            // Its response must never overwrite the newest search results.
+            gen += 1
             clear()
             sig = newSig
             q = query
