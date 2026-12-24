@@ -9,7 +9,7 @@ import AVFoundation
 import AVKit
 import UniformTypeIdentifiers
 import Security
-import CoreLocation
+@preconcurrency import CoreLocation
 
 
 // MARK: - Secure credential storage
@@ -44,8 +44,10 @@ enum CredentialVault {
             return status == errSecSuccess || status == errSecItemNotFound
         }
         let data = Data(value.utf8)
-        let update = [kSecValueData as String: data,
-                      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
         let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
             var insert = base
