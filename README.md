@@ -5,6 +5,7 @@ Premium görünümlü, yerel SwiftUI tabanlı iPhone arama ve araştırma uygula
 ## Özellikler
 
 - Web, görsel, haber, video, alışveriş ve yer araması.
+- Yakınımdaki yerler için isteğe bağlı, yalnızca kullanım sırasında konum izni; arama servisine ham GPS koordinatı yerine tersine çevrilmiş şehir/bölge adı gönderilir.
 - Google, Bing, DuckDuckGo ve Yandex arama bağlantıları.
 - Serper API ile yapılandırılmış sonuçlar, hızlı cevap ve bilgi kartları.
 - Otomatik arama önerileri, sayfalama ve sonuç geçmişi.
