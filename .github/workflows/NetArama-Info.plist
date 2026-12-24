@@ -17,6 +17,7 @@
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSCameraUsageDescription</key><string>Görselle arama için fotoğraf çekmek üzere kullanılır.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>Yakınımdaki yerleri bulmak için yalnızca arama sırasında yaklaşık konumunu kullanır. Ham GPS koordinatları arama servisine gönderilmez.</string>
 <key>NSPhotoLibraryAddUsageDescription</key><string>Arama sonuçlarındaki görselleri Fotoğraflar’a kaydetmek için kullanılır.</string>
 </dict>
 </plist>
