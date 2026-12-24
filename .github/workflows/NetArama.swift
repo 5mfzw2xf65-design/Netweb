@@ -3764,8 +3764,15 @@ struct ContentView: View {
             tabButton("Kütüphane", icon: "bookmark", index: 2)
             tabButton("Ayarlar", icon: "slider.horizontal.3", index: 3)
         }
-        .padding(.top, 9).padding(.bottom, 5).background(.ultraThinMaterial)
+        .padding(.top, 8).padding(.bottom, 8)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .bottom)
+        }
         .overlay(alignment: .top) { Rectangle().fill(Theme.stroke.opacity(0.8)).frame(height: 0.7) }
+        .contentShape(Rectangle())
+        .allowsHitTesting(true)
     }
 
     private func tabButton(_ title: String, icon: String, index: Int) -> some View {
@@ -3779,7 +3786,7 @@ struct ContentView: View {
                 Text(title).font(.system(size: 9, weight: selectedTab == index ? .bold : .medium, design: .rounded))
             }
             .foregroundColor(selectedTab == index ? Theme.accent : Theme.sub)
-            .frame(maxWidth: .infinity).frame(height: 42)
+            .frame(maxWidth: .infinity).frame(minHeight: 48)
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -3803,6 +3810,13 @@ struct ContentView: View {
                     }
                 }
             }
+            // Keep the custom tab bar inside the NavigationView's safe-area layout.
+            // This prevents it from overlapping the bottom-most scroll content or
+            // competing with the iPhone home-indicator region for touch events.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomNavigation
+                    .zIndex(100)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) { titleView }
@@ -3824,7 +3838,6 @@ struct ContentView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .safeAreaInset(edge: .bottom) { bottomNavigation }
         .sheet(item: $sheet) { s in
             sheetContent(s).preferredColorScheme(schemePref)
         }
