@@ -38,6 +38,10 @@ enum CredentialVault {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
+        if value.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
         let data = Data(value.utf8)
         let update = [kSecValueData as String: data,
                       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
@@ -3745,9 +3749,9 @@ struct ContentView: View {
             gKey = CredentialVault.migrateLegacy("gKey")
             oaKey = CredentialVault.migrateLegacy("oaKey")
         }
-        .onChange(of: key) { CredentialVault.write($0, for: "serperKey") }
-        .onChange(of: gKey) { CredentialVault.write($0, for: "gKey") }
-        .onChange(of: oaKey) { CredentialVault.write($0, for: "oaKey") }
+        .onChange(of: key) { _ = CredentialVault.write($0, for: "serperKey") }
+        .onChange(of: gKey) { _ = CredentialVault.write($0, for: "gKey") }
+        .onChange(of: oaKey) { _ = CredentialVault.write($0, for: "oaKey") }
         .onChange(of: q) { new in
             if focused { store.suggest(new, hl: hl) }
         }
