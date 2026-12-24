@@ -779,6 +779,51 @@ struct SearchCfg {
     var location: String? = nil
 }
 
+struct SmartSearchTarget {
+    let kind: SearchKind
+    let query: String
+}
+
+func smartSearchTargets(_ raw: String) -> [SmartSearchTarget] {
+    let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return [] }
+    let lower = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+    var targets: [SmartSearchTarget] = []
+    func add(_ kind: SearchKind, _ query: String) {
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !targets.contains(where: { $0.kind == kind && $0.query.caseInsensitiveCompare(value) == .orderedSame }) else { return }
+        targets.append(SmartSearchTarget(kind: kind, query: value))
+    }
+
+    let clothingTerms = ["crop top", "crop-top", "kıyafet", "elbise", "kombin", "giydiği", "giyerken", "outfit", "wearing", "fashion"]
+    let isVisual = clothingTerms.contains(where: lower.contains)
+    let isScene = ["sahne", "skeç", "bolum", "bölüm", "dakika", "an", "replik", "karakter", "oyuncu", "scene", "episode", "clip", "moment"].contains(where: lower.contains)
+    let isPerson = ["emma myers", "oyuncu", "aktör", "aktris", "kişinin", "kim"].contains(where: lower.contains)
+
+    if isVisual {
+        add(.images, q)
+        add(.images, q + " photos")
+        add(.images, q + " outfit")
+        add(.web, q)
+        add(.web, q + " public appearance")
+    } else if isScene {
+        add(.videos, q)
+        add(.videos, q + " clip")
+        add(.web, q)
+        add(.web, q + " episode scene")
+    } else if isPerson {
+        add(.web, q)
+        add(.images, q + " photos")
+        add(.videos, q + " interview")
+    } else {
+        add(.web, q)
+        add(.web, q + " explained")
+        add(.news, q)
+        add(.videos, q)
+    }
+    return Array(targets.prefix(8))
+}
+
 // MARK: - Privacy-first nearby search location
 
 @MainActor
@@ -1739,6 +1784,37 @@ final class Store: ObservableObject {
             if Task.isCancelled { return }
             let r = await fetchSuggestions(t, hl: hl)
             if !Task.isCancelled { suggestions = r }
+        }
+    }
+
+    func loadSmart(_ query: String, _ cfg: SearchCfg) async {
+        let targets = smartSearchTargets(query)
+        guard !targets.isEmpty else { return }
+        gen += 1
+        let myGen = gen
+        clear()
+        sig = query + "|smart|" + cfg.gl + "|" + cfg.hl + "|" + cfg.tbs
+        q = query
+        loading = true
+        error = nil
+        defer { if myGen == gen { loading = false; loadingMore = false } }
+
+        var completed = 0
+        for target in targets {
+            if Task.isCancelled || myGen != gen { return }
+            do {
+                let response = try await call(target.kind, target.query, cfg, 1)
+                if myGen != gen { return }
+                let alreadyLoaded = loadedKinds.contains(target.kind)
+                apply(response, target.kind, alreadyLoaded ? 2 : 1)
+                loadedKinds.insert(target.kind)
+                completed += 1
+            } catch {
+                continue
+            }
+        }
+        if myGen == gen && completed == 0 {
+            error = "Akıllı arama sonuç alamadı. Sorguyu kısaltıp tekrar dene."
         }
     }
 
@@ -3548,6 +3624,29 @@ struct ContentView: View {
         }
     }
 
+    private func runSmartSearch() {
+        let text = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard hasKey else { search(text); return }
+        let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        if ["crop top", "crop-top", "kıyafet", "kombin", "outfit", "wearing"].contains(where: normalized.contains) {
+            kind = .images
+        } else if ["sahne", "skeç", "bölüm", "bolum", "dakika", "replik", "scene", "episode"].contains(where: normalized.contains) {
+            kind = .videos
+        } else {
+            kind = .web
+        }
+        focused = false
+        store.suggestions = []
+        addHistory(text)
+        aiText = ""
+        aiErr = nil
+        Task {
+            await store.loadSmart(text, cfg)
+            reqCount += 1
+        }
+    }
+
     private func search(_ text: String? = nil, kindOverride: SearchKind? = nil) {
         let t = (text ?? q).trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return }
@@ -4113,6 +4212,8 @@ struct ContentView: View {
                         pill("paintpalette", colorLabel)
                     }
                 }
+                Button { runSmartSearch() } label: { pill("sparkles", "Akıllı ara") }
+                    .buttonStyle(.plain)
                 Button { sheet = .imageSearch } label: { pill("camera.viewfinder", "Görselle ara") }
                     .buttonStyle(.plain)
                 Button { sheet = .video } label: { pill("video", "Videoda an ara") }
