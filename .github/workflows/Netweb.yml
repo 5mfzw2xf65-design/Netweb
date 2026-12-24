@@ -51,7 +51,7 @@ jobs:
           test -s .github/workflows/NetArama-Info.plist
           test -s .github/workflows/NetArama-icon180.png
           plutil -lint .github/workflows/NetArama-Info.plist
-          ! grep -Eq '@AppStorage\\("(serperKey|gKey|oaKey)"\\)' .github/workflows/NetArama.swift
+          ! grep -Eq '@AppStorage\("(serperKey|gKey|oaKey)"\)' .github/workflows/NetArama.swift
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' .github/workflows/NetArama-Info.plist
           sips -g pixelWidth -g pixelHeight .github/workflows/NetArama-icon180.png
 
