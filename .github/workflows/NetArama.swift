@@ -9,6 +9,7 @@ import AVFoundation
 import AVKit
 import UniformTypeIdentifiers
 import Security
+import CoreLocation
 
 
 // MARK: - Secure credential storage
@@ -773,6 +774,75 @@ struct SearchCfg {
     var gl: String
     var hl: String
     var tbs: String
+    var location: String? = nil
+}
+
+// MARK: - Privacy-first nearby search location
+
+@MainActor
+final class NearbySearchLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+    private var completion: ((String?) -> Void)?
+
+    func resolve(_ completion: @escaping (String?) -> Void) {
+        guard self.completion == nil else {
+            completion(nil)
+            return
+        }
+        self.completion = completion
+        manager.delegate = self
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.requestLocation()
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .denied, .restricted:
+            finish(nil)
+        @unknown default:
+            finish(nil)
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            if completion != nil { manager.requestLocation() }
+        case .denied, .restricted:
+            finish(nil)
+        default:
+            break
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.last else {
+            finish(nil)
+            return
+        }
+        geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, _ in
+            Task { @MainActor in
+                guard let self = self else { return }
+                let place = placemarks?.first
+                let parts = [place?.locality, place?.subAdministrativeArea, place?.administrativeArea, place?.country]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                var unique: [String] = []
+                for part in parts where !unique.contains(part) { unique.append(part) }
+                self.finish(unique.isEmpty ? nil : unique.joined(separator: ", "))
+            }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        finish(nil)
+    }
+
+    private func finish(_ value: String?) {
+        let callback = completion
+        completion = nil
+        callback?(value)
+    }
 }
 
 // MARK: - Helpers
@@ -1743,6 +1813,7 @@ final class Store: ObservableObject {
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["q": query, "gl": cfg.gl, "hl": cfg.hl, "page": pg]
         if !cfg.tbs.isEmpty { body["tbs"] = cfg.tbs }
+        if kind == .places, let location = cfg.location, !location.isEmpty { body["location"] = location }
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (d, resp) = try await URLSession.shared.data(for: r)
         if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
@@ -3308,6 +3379,7 @@ struct ContentView: View {
     @AppStorage("links") private var linksJSON = "[]"
     @AppStorage("reqCount") private var reqCount = 0
     @StateObject private var store = Store()
+    @StateObject private var nearbyLocation = NearbySearchLocation()
     @State private var selectedTab = 0
     @State private var q = ""
     @State private var kind = SearchKind.web
@@ -3453,7 +3525,14 @@ struct ContentView: View {
         let k = kind
         let c = cfg
         Task {
-            let did = await store.load(t, k, c, loadMore: more)
+            var requestConfig = c
+            if k == .places {
+                let resolvedLocation: String? = await withCheckedContinuation { continuation in
+                    nearbyLocation.resolve { continuation.resume(returning: $0) }
+                }
+                requestConfig.location = resolvedLocation
+            }
+            let did = await store.load(t, k, requestConfig, loadMore: more)
             if did { reqCount += (k == .places ? 2 : 1) }
         }
     }
@@ -3577,7 +3656,7 @@ struct ContentView: View {
                 exploreTile("Haberler", detail: "Güncel başlıklar", icon: "newspaper", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "son dakika haberleri" : q, kindOverride: .news) }
                 exploreTile("Videolar", detail: "İzlenecek içerikler", icon: "play.rectangle", tint: Theme.violet) { selectedTab = 0; search(q.isEmpty ? "popüler videolar" : q, kindOverride: .videos) }
                 exploreTile("Alışveriş", detail: "Ürün ve fiyatlar", icon: "bag", tint: Theme.accent) { selectedTab = 0; search(q.isEmpty ? "popüler teknoloji ürünleri" : q, kindOverride: .shopping) }
-                exploreTile("Yakınımda", detail: "Yerel keşif", icon: "location", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "yakınımdaki popüler yerler" : q, kindOverride: .places) }
+                exploreTile("Yakınımda", detail: "Konum izniyle yakındaki yerler", icon: "location", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "yakınımdaki popüler yerler" : q, kindOverride: .places) }
                 exploreTile("Görselle ara", detail: "Kameranı kullan", icon: "camera.viewfinder", tint: Theme.violet) { selectedTab = 0; sheet = .imageSearch }
             }
             VStack(alignment: .leading, spacing: 9) {
