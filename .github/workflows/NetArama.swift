@@ -3916,8 +3916,20 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(focused ? Theme.accent : Theme.stroke, lineWidth: focused ? 1.5 : 1)
                 )
-                Button { search() } label: { Image(systemName: "arrow.right") }
-                    .buttonStyle(PrimaryButtonStyle())
+                Button { search() } label: {
+                    Group {
+                        if store.loading {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 16, weight: .bold))
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel(store.loading ? "Arama sürüyor" : "Ara")
             }
             if focused && !store.suggestions.isEmpty { suggestionsView }
             kindBar
@@ -4121,6 +4133,7 @@ struct ContentView: View {
 
     private var homeCards: some View {
         VStack(spacing: 14) {
+            netHero
             if !hasKey { keylessCard }
             toolsCard
             if !history.isEmpty { recentCard }
