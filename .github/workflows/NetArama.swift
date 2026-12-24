@@ -784,8 +784,13 @@ final class NearbySearchLocation: NSObject, ObservableObject, CLLocationManagerD
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private var completion: ((String?) -> Void)?
+    private var cachedLocation: String?
 
     func resolve(_ completion: @escaping (String?) -> Void) {
+        if let cachedLocation = cachedLocation {
+            completion(cachedLocation)
+            return
+        }
         guard self.completion == nil else {
             completion(nil)
             return
@@ -839,6 +844,7 @@ final class NearbySearchLocation: NSObject, ObservableObject, CLLocationManagerD
     }
 
     private func finish(_ value: String?) {
+        if let value = value { cachedLocation = value }
         let callback = completion
         completion = nil
         callback?(value)
@@ -1736,7 +1742,7 @@ final class Store: ObservableObject {
 
     // returns true when a network request was made
     func load(_ query: String, _ kind: SearchKind, _ cfg: SearchCfg, loadMore: Bool = false) async -> Bool {
-        let newSig = query + "|" + cfg.gl + "|" + cfg.hl + "|" + cfg.tbs
+        let newSig = query + "|" + cfg.gl + "|" + cfg.hl + "|" + cfg.tbs + "|" + (cfg.location ?? "")
         if newSig != sig {
             clear()
             sig = newSig
