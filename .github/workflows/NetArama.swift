@@ -8,6 +8,59 @@ import ImageIO
 import AVFoundation
 import AVKit
 import UniformTypeIdentifiers
+import Security
+
+
+// MARK: - Secure credential storage
+
+enum CredentialVault {
+    private static let service = "com.netarama.app.credentials"
+
+    static func read(_ account: String) -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else { return "" }
+        return value
+    }
+
+    @discardableResult
+    static func write(_ value: String, for account: String) -> Bool {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let data = Data(value.utf8)
+        let update = [kSecValueData as String: data,
+                      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var insert = base
+            update.forEach { insert[$0.key] = $0.value }
+            return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+        }
+        return status == errSecSuccess
+    }
+
+    static func migrateLegacy(_ account: String) -> String {
+        let existing = read(account)
+        if !existing.isEmpty { return existing }
+        guard let legacy = UserDefaults.standard.string(forKey: account), !legacy.isEmpty else { return "" }
+        if write(legacy, for: account) {
+            UserDefaults.standard.removeObject(forKey: account)
+            return legacy
+        }
+        return legacy
+    }
+}
 
 // MARK: - Design system
 
@@ -3237,15 +3290,15 @@ enum Sheet: Identifiable {
 
 @MainActor
 struct ContentView: View {
-    @AppStorage("serperKey") private var key = ""
+    @State private var key = ""
     @AppStorage("region") private var region = "tr"
     @AppStorage("engine") private var engine = Engine.google
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("provider") private var provider = "gemini"
-    @AppStorage("gKey") private var gKey = ""
+    @State private var gKey = ""
     @AppStorage("gModel") private var gModel = "gemini-flash-latest"
     @AppStorage("oaBase") private var oaBase = ""
-    @AppStorage("oaKey") private var oaKey = ""
+    @State private var oaKey = ""
     @AppStorage("oaModel") private var oaModel = "auto"
     @AppStorage("hist") private var histJSON = "[]"
     @AppStorage("links") private var linksJSON = "[]"
@@ -3687,6 +3740,14 @@ struct ContentView: View {
             })
             .preferredColorScheme(.dark)
         }
+        .onAppear {
+            key = CredentialVault.migrateLegacy("serperKey")
+            gKey = CredentialVault.migrateLegacy("gKey")
+            oaKey = CredentialVault.migrateLegacy("oaKey")
+        }
+        .onChange(of: key) { CredentialVault.write($0, for: "serperKey") }
+        .onChange(of: gKey) { CredentialVault.write($0, for: "gKey") }
+        .onChange(of: oaKey) { CredentialVault.write($0, for: "oaKey") }
         .onChange(of: q) { new in
             if focused { store.suggest(new, hl: hl) }
         }
