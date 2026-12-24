@@ -44,7 +44,7 @@ enum CredentialVault {
         }
         let data = Data(value.utf8)
         let update = [kSecValueData as String: data,
-                      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+                      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
             var insert = base
