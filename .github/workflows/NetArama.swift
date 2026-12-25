@@ -807,16 +807,22 @@ func smartSearchTargets(_ raw: String) -> [SmartSearchTarget] {
         add(.images, q + " street style")
         add(.web, q)
         add(.web, q + " public appearance")
+        add(.videos, q + " video")
+        add(.news, q + " event")
     } else if isScene {
         add(.videos, q)
         add(.videos, q + " clip")
         add(.videos, q + " official scene")
         add(.web, q)
         add(.web, q + " episode scene")
+        add(.images, q + " scene still")
+        add(.images, q + " cast character")
+        add(.news, q)
     } else if isPerson {
         add(.web, q)
         add(.images, q + " photos")
         add(.videos, q + " interview")
+        add(.news, q + " latest")
     } else {
         add(.web, q)
         add(.web, q + " explained")
