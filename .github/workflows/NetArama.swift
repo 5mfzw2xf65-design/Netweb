@@ -816,38 +816,43 @@ func smartSearchTargets(_ raw: String) -> [SmartSearchTarget] {
     let isScene = sceneTerms.contains(where: lower.contains)
     let isPerson = personTerms.contains(where: lower.contains)
 
-    if isVisual {
-        add(.images, q)
-        add(.images, q + " photos")
-        add(.images, q + " outfit")
-        add(.web, q + " wearing")
-        add(.videos, q + " video")
-        add(.videos, q + " appearance")
-        add(.news, q + " event")
-        add(.web, q + " public appearance")
-    } else if isScene {
+    // Add each detected intent independently so mixed requests such as
+    // "actor wearing a crop top in a specific scene" keep both visual and scene paths.
+    if isScene {
         add(.videos, q)
         add(.videos, q + " official clip")
-        add(.videos, q + " full scene")
+        add(.videos, "site:youtube.com " + q)
         add(.web, q + " episode")
-        add(.images, q + " scene still")
-        add(.images, q + " cast character")
-        add(.news, q)
         add(.web, q + " transcript")
-    } else if isPerson {
+        add(.images, q + " scene still")
+    }
+
+    if isVisual {
+        add(.images, q)
+        add(.images, q + " outfit")
+        add(.web, q + " wearing")
+        add(.web, "site:instagram.com " + q)
+        add(.videos, q + " video")
+        add(.videos, "site:youtube.com " + q)
+        add(.news, q + " event")
+    }
+
+    if isPerson {
         add(.web, q)
         add(.images, q + " photos")
         add(.videos, q + " interview")
-        add(.videos, q + " appearance")
         add(.news, q + " latest")
-        add(.web, q + " official")
-    } else {
+        add(.web, "site:instagram.com " + q)
+    }
+
+    if !isVisual && !isScene && !isPerson {
         // Keep broad queries cross-media so names and topics can return visual material too.
         add(.web, q)
         add(.images, q)
         add(.videos, q)
         add(.news, q)
         add(.web, q + " explained")
+        add(.videos, "site:youtube.com " + q)
     }
     return Array(targets.prefix(8))
 }
