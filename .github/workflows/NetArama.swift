@@ -8,6 +8,66 @@ import ImageIO
 import AVFoundation
 import AVKit
 import UniformTypeIdentifiers
+import Security
+@preconcurrency import CoreLocation
+
+
+// MARK: - Secure credential storage
+
+enum CredentialVault {
+    private static let service = "com.netarama.app.credentials"
+
+    static func read(_ account: String) -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else { return "" }
+        return value
+    }
+
+    @discardableResult
+    static func write(_ value: String, for account: String) -> Bool {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        if value.isEmpty {
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(value.utf8)
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var insert = base
+            update.forEach { insert[$0.key] = $0.value }
+            return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
+        }
+        return status == errSecSuccess
+    }
+
+    static func migrateLegacy(_ account: String) -> String {
+        let existing = read(account)
+        if !existing.isEmpty { return existing }
+        guard let legacy = UserDefaults.standard.string(forKey: account), !legacy.isEmpty else { return "" }
+        if write(legacy, for: account) {
+            UserDefaults.standard.removeObject(forKey: account)
+            return legacy
+        }
+        return legacy
+    }
+}
 
 // MARK: - Design system
 
@@ -716,6 +776,128 @@ struct SearchCfg {
     var gl: String
     var hl: String
     var tbs: String
+    var location: String? = nil
+}
+
+struct SmartSearchTarget {
+    let kind: SearchKind
+    let query: String
+}
+
+func smartSearchTargets(_ raw: String) -> [SmartSearchTarget] {
+    let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return [] }
+    let lower = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+    var targets: [SmartSearchTarget] = []
+    func add(_ kind: SearchKind, _ query: String) {
+        let value = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !targets.contains(where: { $0.kind == kind && $0.query.caseInsensitiveCompare(value) == .orderedSame }) else { return }
+        targets.append(SmartSearchTarget(kind: kind, query: value))
+    }
+
+    let clothingTerms = ["crop top", "crop-top", "kıyafet", "elbise", "kombin", "giydiği", "giyerken", "outfit", "wearing", "fashion"]
+    let isVisual = clothingTerms.contains(where: lower.contains)
+    let isScene = ["sahne", "skeç", "bolum", "bölüm", "dakika", "an", "replik", "karakter", "oyuncu", "scene", "episode", "clip", "moment"].contains(where: lower.contains)
+    let isPerson = ["emma myers", "oyuncu", "aktör", "aktris", "kişinin", "kim"].contains(where: lower.contains)
+
+    if isVisual {
+        add(.images, q)
+        add(.images, q + " photos")
+        add(.images, q + " outfit")
+        add(.images, q + " street style")
+        add(.web, q)
+        add(.web, q + " public appearance")
+    } else if isScene {
+        add(.videos, q)
+        add(.videos, q + " clip")
+        add(.videos, q + " official scene")
+        add(.web, q)
+        add(.web, q + " episode scene")
+    } else if isPerson {
+        add(.web, q)
+        add(.images, q + " photos")
+        add(.videos, q + " interview")
+    } else {
+        add(.web, q)
+        add(.web, q + " explained")
+        add(.news, q)
+        add(.videos, q)
+    }
+    return Array(targets.prefix(8))
+}
+
+// MARK: - Privacy-first nearby search location
+
+@MainActor
+final class NearbySearchLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+    private var completion: ((String?) -> Void)?
+    private var cachedLocation: String?
+
+    func resolve(_ completion: @escaping (String?) -> Void) {
+        if let cachedLocation = cachedLocation {
+            completion(cachedLocation)
+            return
+        }
+        guard self.completion == nil else {
+            completion(nil)
+            return
+        }
+        self.completion = completion
+        manager.delegate = self
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.requestLocation()
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .denied, .restricted:
+            finish(nil)
+        @unknown default:
+            finish(nil)
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            if completion != nil { manager.requestLocation() }
+        case .denied, .restricted:
+            finish(nil)
+        default:
+            break
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.last else {
+            finish(nil)
+            return
+        }
+        geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, _ in
+            Task { @MainActor in
+                guard let self = self else { return }
+                let place = placemarks?.first
+                let parts = [place?.locality, place?.subAdministrativeArea, place?.administrativeArea, place?.country]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                var unique: [String] = []
+                for part in parts where !unique.contains(part) { unique.append(part) }
+                self.finish(unique.isEmpty ? nil : unique.joined(separator: ", "))
+            }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        finish(nil)
+    }
+
+    private func finish(_ value: String?) {
+        if let value = value { cachedLocation = value }
+        let callback = completion
+        completion = nil
+        callback?(value)
+    }
 }
 
 // MARK: - Helpers
@@ -1607,10 +1789,45 @@ final class Store: ObservableObject {
         }
     }
 
+    func loadSmart(_ query: String, _ cfg: SearchCfg) async {
+        let targets = smartSearchTargets(query)
+        guard !targets.isEmpty else { return }
+        gen += 1
+        let myGen = gen
+        clear()
+        sig = query + "|smart|" + cfg.gl + "|" + cfg.hl + "|" + cfg.tbs
+        q = query
+        loading = true
+        error = nil
+        defer { if myGen == gen { loading = false; loadingMore = false } }
+
+        var completed = 0
+        for target in targets {
+            if Task.isCancelled || myGen != gen { return }
+            do {
+                let response = try await call(target.kind, target.query, cfg, 1)
+                if myGen != gen { return }
+                let alreadyLoaded = loadedKinds.contains(target.kind)
+                apply(response, target.kind, alreadyLoaded ? 2 : 1)
+                pages[target.kind] = 1
+                loadedKinds.insert(target.kind)
+                completed += 1
+            } catch {
+                continue
+            }
+        }
+        if myGen == gen && completed == 0 {
+            error = "Akıllı arama sonuç alamadı. Sorguyu kısaltıp tekrar dene."
+        }
+    }
+
     // returns true when a network request was made
     func load(_ query: String, _ kind: SearchKind, _ cfg: SearchCfg, loadMore: Bool = false) async -> Bool {
-        let newSig = query + "|" + cfg.gl + "|" + cfg.hl + "|" + cfg.tbs
+        let newSig = query + "|" + cfg.gl + "|" + cfg.hl + "|" + cfg.tbs + "|" + (cfg.location ?? "")
         if newSig != sig {
+            // Invalidate any in-flight request for the previous query/filter/location.
+            // Its response must never overwrite the newest search results.
+            gen += 1
             clear()
             sig = newSig
             q = query
@@ -1649,11 +1866,49 @@ final class Store: ObservableObject {
         return true
     }
 
+    private func relevance(_ title: String?, _ detail: String?, query: String) -> Int {
+        let normalizedQuery = query.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let terms = normalizedQuery.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count > 1 }
+        let titleText = (title ?? "").folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let detailText = (detail ?? "").folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        var score = 0
+        if !normalizedQuery.isEmpty && titleText.contains(normalizedQuery) { score += 8 }
+        if !normalizedQuery.isEmpty && detailText.contains(normalizedQuery) { score += 3 }
+        for term in terms {
+            if titleText.contains(term) { score += 3 }
+            if detailText.contains(term) { score += 1 }
+        }
+        return score
+    }
+
+    private func mergeRanked<T>(
+        _ existing: [T],
+        _ incoming: [T],
+        page: Int,
+        key: (T) -> String?,
+        title: (T) -> String?,
+        detail: (T) -> String?
+    ) -> [T] {
+        let source = (page == 1 ? [] : existing) + incoming
+        var seen = Set<String>()
+        let unique = source.filter { item in
+            let raw = (key(item) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let identity = raw.isEmpty ? (title(item) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : raw
+            guard !identity.isEmpty else { return true }
+            return seen.insert(identity.lowercased()).inserted
+        }
+        return unique.enumerated().sorted { left, right in
+            let a = relevance(title(left.element), detail(left.element), query: q)
+            let b = relevance(title(right.element), detail(right.element), query: q)
+            return a == b ? left.offset < right.offset : a > b
+        }.map { $0.element }
+    }
+
     private func apply(_ r: SerperResp, _ kind: SearchKind, _ pg: Int) {
         switch kind {
         case .web:
             let items: [Hit] = r.organic?.items ?? []
-            web = pg == 1 ? items : web + items
+            web = mergeRanked(web, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.snippet })
             if pg == 1 {
                 answer = r.answerBox
                 kg = r.knowledgeGraph
@@ -1662,19 +1917,19 @@ final class Store: ObservableObject {
             }
         case .images:
             let items: [Pic] = r.images?.items ?? []
-            pics = pg == 1 ? items : pics + items
+            pics = mergeRanked(pics, items, page: pg, key: { $0.imageUrl ?? $0.link }, title: { $0.title }, detail: { $0.source })
         case .news:
             let items: [NewsItem] = r.news?.items ?? []
-            news = pg == 1 ? items : news + items
+            news = mergeRanked(news, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.snippet })
         case .videos:
             let items: [VideoItem] = r.videos?.items ?? []
-            videos = pg == 1 ? items : videos + items
+            videos = mergeRanked(videos, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.snippet })
         case .shopping:
             let items: [ShopItem] = r.shopping?.items ?? []
-            shop = pg == 1 ? items : shop + items
+            shop = mergeRanked(shop, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.source })
         case .places:
             let items: [PlaceItem] = r.places?.items ?? []
-            places = pg == 1 ? items : places + items
+            places = mergeRanked(places, items, page: pg, key: { $0.website }, title: { $0.title }, detail: { $0.address })
         }
     }
 
@@ -1686,6 +1941,7 @@ final class Store: ObservableObject {
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["q": query, "gl": cfg.gl, "hl": cfg.hl, "page": pg]
         if !cfg.tbs.isEmpty { body["tbs"] = cfg.tbs }
+        if kind == .places, let location = cfg.location, !location.isEmpty { body["location"] = location }
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (d, resp) = try await URLSession.shared.data(for: r)
         if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
@@ -3237,20 +3493,21 @@ enum Sheet: Identifiable {
 
 @MainActor
 struct ContentView: View {
-    @AppStorage("serperKey") private var key = ""
+    @State private var key = ""
     @AppStorage("region") private var region = "tr"
     @AppStorage("engine") private var engine = Engine.google
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("provider") private var provider = "gemini"
-    @AppStorage("gKey") private var gKey = ""
+    @State private var gKey = ""
     @AppStorage("gModel") private var gModel = "gemini-flash-latest"
     @AppStorage("oaBase") private var oaBase = ""
-    @AppStorage("oaKey") private var oaKey = ""
+    @State private var oaKey = ""
     @AppStorage("oaModel") private var oaModel = "auto"
     @AppStorage("hist") private var histJSON = "[]"
     @AppStorage("links") private var linksJSON = "[]"
     @AppStorage("reqCount") private var reqCount = 0
     @StateObject private var store = Store()
+    @StateObject private var nearbyLocation = NearbySearchLocation()
     @State private var selectedTab = 0
     @State private var q = ""
     @State private var kind = SearchKind.web
@@ -3396,8 +3653,38 @@ struct ContentView: View {
         let k = kind
         let c = cfg
         Task {
-            let did = await store.load(t, k, c, loadMore: more)
+            var requestConfig = c
+            if k == .places {
+                let resolvedLocation: String? = await withCheckedContinuation { continuation in
+                    nearbyLocation.resolve { continuation.resume(returning: $0) }
+                }
+                requestConfig.location = resolvedLocation
+            }
+            let did = await store.load(t, k, requestConfig, loadMore: more)
             if did { reqCount += (k == .places ? 2 : 1) }
+        }
+    }
+
+    private func runSmartSearch() {
+        let text = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        guard hasKey else { search(text); return }
+        let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        if ["crop top", "crop-top", "kıyafet", "kombin", "outfit", "wearing"].contains(where: normalized.contains) {
+            kind = .images
+        } else if ["sahne", "skeç", "bölüm", "bolum", "dakika", "replik", "scene", "episode"].contains(where: normalized.contains) {
+            kind = .videos
+        } else {
+            kind = .web
+        }
+        focused = false
+        store.suggestions = []
+        addHistory(text)
+        aiText = ""
+        aiErr = nil
+        Task {
+            await store.loadSmart(text, cfg)
+            reqCount += 1
         }
     }
 
@@ -3520,7 +3807,7 @@ struct ContentView: View {
                 exploreTile("Haberler", detail: "Güncel başlıklar", icon: "newspaper", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "son dakika haberleri" : q, kindOverride: .news) }
                 exploreTile("Videolar", detail: "İzlenecek içerikler", icon: "play.rectangle", tint: Theme.violet) { selectedTab = 0; search(q.isEmpty ? "popüler videolar" : q, kindOverride: .videos) }
                 exploreTile("Alışveriş", detail: "Ürün ve fiyatlar", icon: "bag", tint: Theme.accent) { selectedTab = 0; search(q.isEmpty ? "popüler teknoloji ürünleri" : q, kindOverride: .shopping) }
-                exploreTile("Yakınımda", detail: "Yerel keşif", icon: "location", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "yakınımdaki popüler yerler" : q, kindOverride: .places) }
+                exploreTile("Yakınımda", detail: "Konum izniyle yakındaki yerler", icon: "location", tint: Theme.blue) { selectedTab = 0; search(q.isEmpty ? "yakınımdaki popüler yerler" : q, kindOverride: .places) }
                 exploreTile("Görselle ara", detail: "Kameranı kullan", icon: "camera.viewfinder", tint: Theme.violet) { selectedTab = 0; sheet = .imageSearch }
             }
             VStack(alignment: .leading, spacing: 9) {
@@ -3617,8 +3904,15 @@ struct ContentView: View {
             tabButton("Kütüphane", icon: "bookmark", index: 2)
             tabButton("Ayarlar", icon: "slider.horizontal.3", index: 3)
         }
-        .padding(.top, 9).padding(.bottom, 5).background(.ultraThinMaterial)
+        .padding(.top, 8).padding(.bottom, 8)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .bottom)
+        }
         .overlay(alignment: .top) { Rectangle().fill(Theme.stroke.opacity(0.8)).frame(height: 0.7) }
+        .contentShape(Rectangle())
+        .allowsHitTesting(true)
     }
 
     private func tabButton(_ title: String, icon: String, index: Int) -> some View {
@@ -3632,7 +3926,7 @@ struct ContentView: View {
                 Text(title).font(.system(size: 9, weight: selectedTab == index ? .bold : .medium, design: .rounded))
             }
             .foregroundColor(selectedTab == index ? Theme.accent : Theme.sub)
-            .frame(maxWidth: .infinity).frame(height: 42)
+            .frame(maxWidth: .infinity).frame(minHeight: 48)
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -3656,6 +3950,13 @@ struct ContentView: View {
                     }
                 }
             }
+            // Keep the custom tab bar inside the NavigationView's safe-area layout.
+            // This prevents it from overlapping the bottom-most scroll content or
+            // competing with the iPhone home-indicator region for touch events.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomNavigation
+                    .zIndex(100)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) { titleView }
@@ -3677,7 +3978,6 @@ struct ContentView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .safeAreaInset(edge: .bottom) { bottomNavigation }
         .sheet(item: $sheet) { s in
             sheetContent(s).preferredColorScheme(schemePref)
         }
@@ -3687,6 +3987,14 @@ struct ContentView: View {
             })
             .preferredColorScheme(.dark)
         }
+        .onAppear {
+            key = CredentialVault.migrateLegacy("serperKey")
+            gKey = CredentialVault.migrateLegacy("gKey")
+            oaKey = CredentialVault.migrateLegacy("oaKey")
+        }
+        .onChange(of: key) { _ = CredentialVault.write($0, for: "serperKey") }
+        .onChange(of: gKey) { _ = CredentialVault.write($0, for: "gKey") }
+        .onChange(of: oaKey) { _ = CredentialVault.write($0, for: "oaKey") }
         .onChange(of: q) { new in
             if focused { store.suggest(new, hl: hl) }
         }
@@ -3763,8 +4071,20 @@ struct ContentView: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(focused ? Theme.accent : Theme.stroke, lineWidth: focused ? 1.5 : 1)
                 )
-                Button { search() } label: { Image(systemName: "arrow.right") }
-                    .buttonStyle(PrimaryButtonStyle())
+                Button { search() } label: {
+                    Group {
+                        if store.loading {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 16, weight: .bold))
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel(store.loading ? "Arama sürüyor" : "Ara")
             }
             if focused && !store.suggestions.isEmpty { suggestionsView }
             kindBar
@@ -3933,6 +4253,8 @@ struct ContentView: View {
                         pill("paintpalette", colorLabel)
                     }
                 }
+                Button { runSmartSearch() } label: { pill("sparkles", "Akıllı ara") }
+                    .buttonStyle(.plain)
                 Button { sheet = .imageSearch } label: { pill("camera.viewfinder", "Görselle ara") }
                     .buttonStyle(.plain)
                 Button { sheet = .video } label: { pill("video", "Videoda an ara") }
@@ -3968,6 +4290,7 @@ struct ContentView: View {
 
     private var homeCards: some View {
         VStack(spacing: 14) {
+            netHero
             if !hasKey { keylessCard }
             toolsCard
             if !history.isEmpty { recentCard }
