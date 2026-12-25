@@ -795,39 +795,59 @@ func smartSearchTargets(_ raw: String) -> [SmartSearchTarget] {
         targets.append(SmartSearchTarget(kind: kind, query: value))
     }
 
-    let clothingTerms = ["crop top", "crop-top", "kıyafet", "elbise", "kombin", "giydiği", "giyerken", "outfit", "wearing", "fashion"]
+    // Detect intent from broad Turkish and English phrase families, not named people.
+    let clothingTerms = [
+        "crop top", "crop-top", "kıyafet", "elbise", "kombin", "giydiği", "giyerken",
+        "giydi", "üzerinde", "üstünde", "ne giy", "kıyafetli", "bluz", "tişört",
+        "etek", "şort", "pantolon", "ceket", "kazak", "dress", "outfit", "wearing",
+        "wears", "clothing", "fashion", "street style", "look"
+    ]
+    let sceneTerms = [
+        "sahne", "skeç", "bolum", "bölüm", "dakika", "timestamp", "timecode",
+        "replik", "karakter", "geçtiği an", "göründüğü an", "hangi bölüm",
+        "hangi sahne", "full scene", "scene", "episode", "clip", "moment", "sketch"
+    ]
+    let personTerms = [
+        "kimdir", "biyografi", "hakkında", "fotoğrafı", "fotoğrafları", "resimleri",
+        "röportaj", "interview", "appearances", "appearance", "filmography",
+        "oynadığı yapımlar", "kim"
+    ]
     let isVisual = clothingTerms.contains(where: lower.contains)
-    let isScene = ["sahne", "skeç", "bolum", "bölüm", "dakika", "an", "replik", "karakter", "oyuncu", "scene", "episode", "clip", "moment"].contains(where: lower.contains)
-    let isPerson = ["emma myers", "oyuncu", "aktör", "aktris", "kişinin", "kim"].contains(where: lower.contains)
+    let isScene = sceneTerms.contains(where: lower.contains)
+    let isPerson = personTerms.contains(where: lower.contains)
 
     if isVisual {
         add(.images, q)
         add(.images, q + " photos")
         add(.images, q + " outfit")
-        add(.images, q + " street style")
-        add(.web, q)
-        add(.web, q + " public appearance")
+        add(.web, q + " wearing")
         add(.videos, q + " video")
+        add(.videos, q + " appearance")
         add(.news, q + " event")
+        add(.web, q + " public appearance")
     } else if isScene {
         add(.videos, q)
-        add(.videos, q + " clip")
-        add(.videos, q + " official scene")
-        add(.web, q)
-        add(.web, q + " episode scene")
+        add(.videos, q + " official clip")
+        add(.videos, q + " full scene")
+        add(.web, q + " episode")
         add(.images, q + " scene still")
         add(.images, q + " cast character")
         add(.news, q)
+        add(.web, q + " transcript")
     } else if isPerson {
         add(.web, q)
         add(.images, q + " photos")
         add(.videos, q + " interview")
+        add(.videos, q + " appearance")
         add(.news, q + " latest")
+        add(.web, q + " official")
     } else {
+        // Keep broad queries cross-media so names and topics can return visual material too.
         add(.web, q)
-        add(.web, q + " explained")
-        add(.news, q)
+        add(.images, q)
         add(.videos, q)
+        add(.news, q)
+        add(.web, q + " explained")
     }
     return Array(targets.prefix(8))
 }
