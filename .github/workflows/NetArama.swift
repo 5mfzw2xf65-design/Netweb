@@ -777,6 +777,7 @@ struct SearchCfg {
     var hl: String
     var tbs: String
     var nsfwEnabled: Bool = false
+    var imageMotion: String = "all"
     var location: String? = nil
 }
 
@@ -950,14 +951,16 @@ enum Engine: String, CaseIterable, Identifiable {
     case ddg = "DuckDuckGo"
     case yandex = "Yandex"
     var id: String { rawValue }
-    func url(_ q: String, _ kind: SearchKind) -> String {
-        let e = encodeQuery(q)
+    func url(_ q: String, _ kind: SearchKind, imageMotion: String = "all") -> String {
+        let query = kind == .images && imageMotion == "normal" ? q + " -filetype:gif" : q
+        let e = encodeQuery(query)
+        let gifFilter = kind == .images && imageMotion == "gif" ? "&tbs=itp:animated" : ""
         let maps = "https://www.google.com/maps/search/?api=1&query=" + e
         switch self {
         case .google:
             switch kind {
             case .web: return "https://www.google.com/search?q=" + e
-            case .images: return "https://www.google.com/search?tbm=isch&q=" + e
+            case .images: return "https://www.google.com/search?tbm=isch" + gifFilter + "&q=" + e
             case .news: return "https://www.google.com/search?tbm=nws&q=" + e
             case .videos: return "https://www.google.com/search?tbm=vid&q=" + e
             case .shopping: return "https://www.google.com/search?tbm=shop&q=" + e
@@ -966,7 +969,7 @@ enum Engine: String, CaseIterable, Identifiable {
         case .bing:
             switch kind {
             case .web: return "https://www.bing.com/search?q=" + e
-            case .images: return "https://www.bing.com/images/search?q=" + e
+            case .images: return "https://www.bing.com/images/search" + (imageMotion == "gif" ? "?qft=+filterui:photo-animatedgif&q=" : "?q=") + e
             case .news: return "https://www.bing.com/news/search?q=" + e
             case .videos: return "https://www.bing.com/videos/search?q=" + e
             case .shopping: return "https://www.bing.com/shop?q=" + e
@@ -982,7 +985,7 @@ enum Engine: String, CaseIterable, Identifiable {
             }
         case .yandex:
             switch kind {
-            case .images: return "https://yandex.com/images/search?text=" + e
+            case .images: return "https://yandex.com/images/search?text=" + e + (imageMotion == "gif" ? "&itype=gif" : "")
             case .videos: return "https://yandex.com/video/search?text=" + e
             case .places: return maps
             default: return "https://yandex.com/search/?text=" + e
@@ -1971,7 +1974,9 @@ final class Store: ObservableObject {
         r.timeoutInterval = 30
         r.setValue(cfg.key.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-API-KEY")
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = ["q": query, "gl": cfg.gl, "hl": cfg.hl, "page": pg]
+        var searchQuery = query
+        if kind == .images && cfg.imageMotion == "normal" { searchQuery += " -filetype:gif" }
+        var body: [String: Any] = ["q": searchQuery, "gl": cfg.gl, "hl": cfg.hl, "page": pg]
         if !cfg.tbs.isEmpty { body["tbs"] = cfg.tbs }
         // Keep explicit-content filtering enabled by default; only disable it for supported search types when the user opts in.
         if kind != .places && kind != .shopping {
@@ -2292,12 +2297,24 @@ struct KGCard: View {
 
 struct PicCell: View {
     let pic: Pic
+    var isGIF: Bool = false
     let onTap: () -> Void
     var body: some View {
         Button(action: onTap) {
             Color.clear
                 .aspectRatio(1, contentMode: .fit)
                 .overlay(RemoteImage(urls: [pic.thumbnailUrl ?? "", pic.imageUrl ?? ""], referer: pic.link, maxPixel: 400, fill: true))
+                .overlay(alignment: .topTrailing) {
+                    if isGIF {
+                        Text("GIF")
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.76), in: Capsule())
+                            .padding(7)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -2319,6 +2336,25 @@ enum VSheet: Identifiable {
 
 // MARK: - Image viewer
 
+struct AnimatedGIFView: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> WKWebView {
+        let view = WKWebView(frame: .zero)
+        view.isOpaque = false
+        view.backgroundColor = .black
+        view.scrollView.backgroundColor = .black
+        view.scrollView.isScrollEnabled = false
+        view.scrollView.bounces = false
+        view.load(URLRequest(url: url))
+        return view
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if uiView.url?.absoluteString != url.absoluteString {
+            uiView.load(URLRequest(url: url))
+        }
+    }
+}
+
 struct ViewerItem: Identifiable {
     let index: Int
     var id: Int { index }
@@ -2327,6 +2363,7 @@ struct ViewerItem: Identifiable {
 struct ImageViewer: View {
     let pics: [Pic]
     @State var index: Int
+    var isGIFMode: Bool = false
     let onSaveLink: (Pic) -> Void
     @State private var vsheet: VSheet?
     @State private var note = ""
@@ -2461,16 +2498,22 @@ struct ImageViewer: View {
                 ForEach(pics.indices, id: \.self) { i in
                     Group {
                         if abs(i - index) <= 1 {
-                            RemoteImage(
-                                urls: [pics[i].imageUrl ?? "", pics[i].thumbnailUrl ?? ""],
-                                referer: pics[i].link,
-                                maxPixel: 2400,
-                                fill: false,
-                                showRetry: true,
-                                onDark: true,
-                                zoomable: true,
-                                onTap: { showUI.toggle() }
-                            )
+                            if isGIFMode, let raw = pics[i].imageUrl ?? pics[i].thumbnailUrl,
+                               let gifURL = URL(string: raw), gifURL.scheme?.hasPrefix("http") == true {
+                                AnimatedGIFView(url: gifURL)
+                                    .onTapGesture { showUI.toggle() }
+                            } else {
+                                RemoteImage(
+                                    urls: [pics[i].imageUrl ?? "", pics[i].thumbnailUrl ?? ""],
+                                    referer: pics[i].link,
+                                    maxPixel: 2400,
+                                    fill: false,
+                                    showRetry: true,
+                                    onDark: true,
+                                    zoomable: true,
+                                    onTap: { showUI.toggle() }
+                                )
+                            }
                         } else {
                             Color.clear
                         }
@@ -3581,6 +3624,7 @@ struct ContentView: View {
     @State private var tbs = ""
     @State private var imgSize = ""
     @State private var imgType = ""
+    @State private var imgMotion = "all"
     @State private var imgColor = ""
     @State private var viewer: ViewerItem?
     @State private var sheet: Sheet?
@@ -3608,6 +3652,7 @@ struct ContentView: View {
         if kind == .images {
             if !imgSize.isEmpty { parts.append("isz:" + imgSize) }
             if !imgType.isEmpty { parts.append("itp:" + imgType) }
+            if imgMotion == "gif" { parts.append("itp:animated") }
             if !imgColor.isEmpty {
                 parts.append("ic:specific")
                 parts.append("isc:" + imgColor)
@@ -3615,7 +3660,7 @@ struct ContentView: View {
         }
         return parts.joined(separator: ",")
     }
-    private var cfg: SearchCfg { SearchCfg(key: key, gl: region, hl: hl, tbs: fullTbs, nsfwEnabled: nsfwEnabled) }
+    private var cfg: SearchCfg { SearchCfg(key: key, gl: region, hl: hl, tbs: fullTbs, nsfwEnabled: nsfwEnabled, imageMotion: imgMotion) }
     private var aiCfg: AIConfig {
         AIConfig(provider: provider, gKey: gKey, gModel: gModel, oaBase: oaBase, oaKey: oaKey, oaModel: oaModel)
     }
@@ -3653,6 +3698,7 @@ struct ContentView: View {
         tbs = ""
         imgSize = ""
         imgType = ""
+        imgMotion = "all"
         imgColor = ""
         aiText = ""
         aiErr = nil
@@ -3768,13 +3814,18 @@ struct ContentView: View {
         aiErr = nil
         if hasKey {
             runLoad(t, more: false)
-        } else if let u = URL(string: engine.url(t, kind)) {
+        } else if let u = URL(string: engine.url(t, kind, imageMotion: imgMotion)) {
             present(.safari(u))
         }
     }
 
     private func reloadImages() {
-        if hasKey && !store.q.isEmpty && kind == .images { runLoad(store.q, more: false) }
+        guard !store.q.isEmpty && kind == .images else { return }
+        if hasKey {
+            runLoad(store.q, more: false)
+        } else if let url = URL(string: engine.url(store.q, .images, imageMotion: imgMotion)) {
+            present(.safari(url))
+        }
     }
 
     private func setKind(_ k: SearchKind) {
@@ -4050,7 +4101,7 @@ struct ContentView: View {
             sheetContent(s).preferredColorScheme(schemePref)
         }
         .fullScreenCover(item: $viewer) { v in
-            ImageViewer(pics: store.pics, index: v.index, onSaveLink: { p in
+            ImageViewer(pics: store.pics, index: v.index, isGIFMode: imgMotion == "gif", onSaveLink: { p in
                 saveLink(title: p.title ?? "Görsel", url: p.link ?? p.imageUrl ?? "", sub: p.source ?? "")
             })
             .preferredColorScheme(.dark)
@@ -4076,7 +4127,8 @@ struct ContentView: View {
             if hasKey && !store.q.isEmpty { runLoad(store.q, more: false) }
         }
         .onChange(of: imgSize) { _ in reloadImages() }
-        .onChange(of: imgType) { _ in reloadImages() }
+         .onChange(of: imgType) { _ in reloadImages() }
+        .onChange(of: imgMotion) { _ in reloadImages() }
         .onChange(of: imgColor) { _ in reloadImages() }
         .preferredColorScheme(schemePref)
     }
@@ -4239,13 +4291,19 @@ struct ContentView: View {
         default: return "Boyut"
         }
     }
+    private var imageMotionLabel: String {
+        switch imgMotion {
+        case "gif": return "GIF"
+        case "normal": return "Normal"
+        default: return "Görsel biçimi"
+        }
+    }
     private var typeLabel: String {
         switch imgType {
         case "photo": return "Fotoğraf"
         case "face": return "Yüz"
         case "lineart": return "Çizim"
         case "clipart": return "Küçük resim"
-        case "animated": return "Animasyon"
         default: return "Tür"
         }
     }
@@ -4293,16 +4351,21 @@ struct ContentView: View {
                         pill("arrow.up.left.and.arrow.down.right", sizeLabel)
                     }
                     Menu {
-                        Picker("Tür", selection: $imgType) {
+                        Picker("Görsel biçimi", selection: $imgMotion) {
+                            Text("Tümü").tag("all")
+                            Text("Normal görseller").tag("normal")
+                            Text("GIF animasyonları").tag("gif")
+                        }
+                        Divider()
+                        Picker("İçerik türü", selection: $imgType) {
                             Text("Her tür").tag("")
                             Text("Fotoğraf").tag("photo")
                             Text("Yüz").tag("face")
                             Text("Çizim").tag("lineart")
                             Text("Küçük resim").tag("clipart")
-                            Text("Animasyon").tag("animated")
                         }
                     } label: {
-                        pill("photo.on.rectangle", typeLabel)
+                        pill(imgMotion == "gif" ? "play.rectangle" : "photo.on.rectangle", imageMotionLabel)
                     }
                     Menu {
                         Picker("Renk", selection: $imgColor) {
@@ -4621,7 +4684,7 @@ struct ContentView: View {
         VStack(spacing: 12) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(store.pics.indices, id: \.self) { i in
-                    PicCell(pic: store.pics[i], onTap: { viewer = ViewerItem(index: i) })
+                    PicCell(pic: store.pics[i], isGIF: imgMotion == "gif", onTap: { viewer = ViewerItem(index: i) })
                 }
             }
             if !store.pics.isEmpty { moreButton }
