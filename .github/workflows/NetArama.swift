@@ -804,11 +804,13 @@ func smartSearchTargets(_ raw: String) -> [SmartSearchTarget] {
         add(.images, q)
         add(.images, q + " photos")
         add(.images, q + " outfit")
+        add(.images, q + " street style")
         add(.web, q)
         add(.web, q + " public appearance")
     } else if isScene {
         add(.videos, q)
         add(.videos, q + " clip")
+        add(.videos, q + " official scene")
         add(.web, q)
         add(.web, q + " episode scene")
     } else if isPerson {
@@ -1807,6 +1809,7 @@ final class Store: ObservableObject {
                 if myGen != gen { return }
                 let alreadyLoaded = loadedKinds.contains(target.kind)
                 apply(response, target.kind, alreadyLoaded ? 2 : 1)
+                pages[target.kind] = 1
                 loadedKinds.insert(target.kind)
                 completed += 1
             } catch {
@@ -1863,11 +1866,49 @@ final class Store: ObservableObject {
         return true
     }
 
+    private func relevance(_ title: String?, _ detail: String?, query: String) -> Int {
+        let normalizedQuery = query.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let terms = normalizedQuery.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count > 1 }
+        let titleText = (title ?? "").folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let detailText = (detail ?? "").folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        var score = 0
+        if !normalizedQuery.isEmpty && titleText.contains(normalizedQuery) { score += 8 }
+        if !normalizedQuery.isEmpty && detailText.contains(normalizedQuery) { score += 3 }
+        for term in terms {
+            if titleText.contains(term) { score += 3 }
+            if detailText.contains(term) { score += 1 }
+        }
+        return score
+    }
+
+    private func mergeRanked<T>(
+        _ existing: [T],
+        _ incoming: [T],
+        page: Int,
+        key: (T) -> String?,
+        title: (T) -> String?,
+        detail: (T) -> String?
+    ) -> [T] {
+        let source = (page == 1 ? [] : existing) + incoming
+        var seen = Set<String>()
+        let unique = source.filter { item in
+            let raw = (key(item) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let identity = raw.isEmpty ? (title(item) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : raw
+            guard !identity.isEmpty else { return true }
+            return seen.insert(identity.lowercased()).inserted
+        }
+        return unique.enumerated().sorted { left, right in
+            let a = relevance(title(left.element), detail(left.element), query: q)
+            let b = relevance(title(right.element), detail(right.element), query: q)
+            return a == b ? left.offset < right.offset : a > b
+        }.map { $0.element }
+    }
+
     private func apply(_ r: SerperResp, _ kind: SearchKind, _ pg: Int) {
         switch kind {
         case .web:
             let items: [Hit] = r.organic?.items ?? []
-            web = pg == 1 ? items : web + items
+            web = mergeRanked(web, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.snippet })
             if pg == 1 {
                 answer = r.answerBox
                 kg = r.knowledgeGraph
@@ -1876,19 +1917,19 @@ final class Store: ObservableObject {
             }
         case .images:
             let items: [Pic] = r.images?.items ?? []
-            pics = pg == 1 ? items : pics + items
+            pics = mergeRanked(pics, items, page: pg, key: { $0.imageUrl ?? $0.link }, title: { $0.title }, detail: { $0.source })
         case .news:
             let items: [NewsItem] = r.news?.items ?? []
-            news = pg == 1 ? items : news + items
+            news = mergeRanked(news, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.snippet })
         case .videos:
             let items: [VideoItem] = r.videos?.items ?? []
-            videos = pg == 1 ? items : videos + items
+            videos = mergeRanked(videos, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.snippet })
         case .shopping:
             let items: [ShopItem] = r.shopping?.items ?? []
-            shop = pg == 1 ? items : shop + items
+            shop = mergeRanked(shop, items, page: pg, key: { $0.link }, title: { $0.title }, detail: { $0.source })
         case .places:
             let items: [PlaceItem] = r.places?.items ?? []
-            places = pg == 1 ? items : places + items
+            places = mergeRanked(places, items, page: pg, key: { $0.website }, title: { $0.title }, detail: { $0.address })
         }
     }
 
