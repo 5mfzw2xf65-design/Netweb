@@ -3651,7 +3651,7 @@ struct ContentView: View {
         if !tbs.isEmpty { parts.append(tbs) }
         if kind == .images {
             if !imgSize.isEmpty { parts.append("isz:" + imgSize) }
-            if !imgType.isEmpty { parts.append("itp:" + imgType) }
+            if !imgType.isEmpty && imgMotion != "gif" { parts.append("itp:" + imgType) }
             if imgMotion == "gif" { parts.append("itp:animated") }
             if !imgColor.isEmpty {
                 parts.append("ic:specific")
