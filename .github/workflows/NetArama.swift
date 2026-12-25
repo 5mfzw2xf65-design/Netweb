@@ -776,6 +776,7 @@ struct SearchCfg {
     var gl: String
     var hl: String
     var tbs: String
+    var nsfwEnabled: Bool = false
     var location: String? = nil
 }
 
@@ -1972,6 +1973,10 @@ final class Store: ObservableObject {
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["q": query, "gl": cfg.gl, "hl": cfg.hl, "page": pg]
         if !cfg.tbs.isEmpty { body["tbs"] = cfg.tbs }
+        // Keep explicit-content filtering enabled by default; only disable it for supported search types when the user opts in.
+        if kind != .places && kind != .shopping {
+            body["safe"] = cfg.nsfwEnabled ? "off" : "active"
+        }
         if kind == .places, let location = cfg.location, !location.isEmpty { body["location"] = location }
         r.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (d, resp) = try await URLSession.shared.data(for: r)
@@ -3376,6 +3381,7 @@ struct SettingsView: View {
     @Binding var oaBase: String
     @Binding var oaKey: String
     @Binding var oaModel: String
+    @Binding var nsfwEnabled: Bool
     let reqCount: Int
     let onClear: () -> Void
     let onResetAll: () -> Void
@@ -3383,6 +3389,7 @@ struct SettingsView: View {
     @State private var testing = false
     @State private var result = ""
     @State private var confirmReset = false
+    @State private var confirmNSFW = false
     @Environment(\.dismiss) private var dismiss
 
     private func section<C: View>(@ViewBuilder _ content: () -> C) -> some View {
@@ -3439,6 +3446,28 @@ struct SettingsView: View {
                         }
                         section {
                             VStack(alignment: .leading, spacing: 10) {
+                                Text("İçerik filtresi").font(.system(.headline, design: .rounded))
+                                Toggle(isOn: Binding(
+                                    get: { nsfwEnabled },
+                                    set: { value in
+                                        if value { confirmNSFW = true }
+                                        else { nsfwEnabled = false }
+                                    }
+                                )) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("NSFW sonuçlarına izin ver (18+)")
+                                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                        Text("Açıldığında desteklenen web, görsel, haber ve video aramalarında yetişkin içerik filtresi kapatılır.")
+                                            .font(.caption).foregroundColor(Theme.sub)
+                                    }
+                                }
+                                .tint(Theme.accent)
+                                Text("Varsayılan olarak güvenli arama açıktır. Bu ayar yalnızca arama motorunun filtresini değiştirir; her sonucun yetişkin içeriği doğru etiketleyeceğini garanti etmez.")
+                                    .font(.caption).foregroundColor(Theme.sub)
+                            }
+                        }
+                        section {
+                            VStack(alignment: .leading, spacing: 10) {
                                 Text("Yapay zekâ (isteğe bağlı)").font(.system(.headline, design: .rounded))
                                 SegPick(options: ["gemini", "openai"], label: { $0 == "openai" ? "OpenAI uyumlu" : "Gemini" }, selection: $provider)
                                 if provider == "openai" {
@@ -3489,6 +3518,12 @@ struct SettingsView: View {
             .navigationTitle("Ayarlar")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Bitti") { dismiss() } }
+            .alert("18+ içerik filtresi kapatılsın mı?", isPresented: $confirmNSFW) {
+                Button("18 yaşından büyüğüm, etkinleştir") { nsfwEnabled = true }
+                Button("Vazgeç", role: .cancel) {}
+            } message: {
+                Text("Yetişkinlere yönelik arama sonuçları görünebilir. Bu ayarı yalnızca 18 yaşından büyüksen etkinleştir.")
+            }
             .confirmationDialog("Tüm ayarlar sıfırlansın mı?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Sıfırla", role: .destructive) { onResetAll() }
                 Button("Vazgeç", role: .cancel) {}
@@ -3528,6 +3563,7 @@ struct ContentView: View {
     @AppStorage("region") private var region = "tr"
     @AppStorage("engine") private var engine = Engine.google
     @AppStorage("appearance") private var appearance = "dark"
+    @AppStorage("nsfwEnabled") private var nsfwEnabled = false
     @AppStorage("provider") private var provider = "gemini"
     @State private var gKey = ""
     @AppStorage("gModel") private var gModel = "gemini-flash-latest"
@@ -3579,7 +3615,7 @@ struct ContentView: View {
         }
         return parts.joined(separator: ",")
     }
-    private var cfg: SearchCfg { SearchCfg(key: key, gl: region, hl: hl, tbs: fullTbs) }
+    private var cfg: SearchCfg { SearchCfg(key: key, gl: region, hl: hl, tbs: fullTbs, nsfwEnabled: nsfwEnabled) }
     private var aiCfg: AIConfig {
         AIConfig(provider: provider, gKey: gKey, gModel: gModel, oaBase: oaBase, oaKey: oaKey, oaModel: oaModel)
     }
@@ -3630,6 +3666,7 @@ struct ContentView: View {
         region = "tr"
         engine = .google
         appearance = "dark"
+        nsfwEnabled = false
         provider = "gemini"
         gKey = ""
         gModel = "gemini-flash-latest"
@@ -4035,6 +4072,9 @@ struct ContentView: View {
         .onChange(of: region) { _ in
             if hasKey && !store.q.isEmpty { runLoad(store.q, more: false) }
         }
+        .onChange(of: nsfwEnabled) { _ in
+            if hasKey && !store.q.isEmpty { runLoad(store.q, more: false) }
+        }
         .onChange(of: imgSize) { _ in reloadImages() }
         .onChange(of: imgType) { _ in reloadImages() }
         .onChange(of: imgColor) { _ in reloadImages() }
@@ -4045,7 +4085,7 @@ struct ContentView: View {
     private func sheetContent(_ s: Sheet) -> some View {
         switch s {
         case .settings:
-            SettingsView(key: $key, region: $region, engine: $engine, appearance: $appearance, provider: $provider, gKey: $gKey, gModel: $gModel, oaBase: $oaBase, oaKey: $oaKey, oaModel: $oaModel, reqCount: reqCount, onClear: {
+            SettingsView(key: $key, region: $region, engine: $engine, appearance: $appearance, provider: $provider, gKey: $gKey, gModel: $gModel, oaBase: $oaBase, oaKey: $oaKey, oaModel: $oaModel, nsfwEnabled: $nsfwEnabled, reqCount: reqCount, onClear: {
                 history = []
                 links = []
             }, onResetAll: { resetAll() }, onTest: { await testAI() })
